@@ -119,6 +119,7 @@ add_library(TenchuRuntime OBJECT
     runtime/kernel/diagnostics.cpp
     runtime/kernel/native_overrides.cpp
     runtime/kernel/cheats.cpp
+    runtime/kernel/plugins.cpp
     runtime/kernel/native_options.cpp
     runtime/kernel/mmio_fault.cpp
     runtime/kernel/host_registry.cpp
@@ -257,6 +258,17 @@ if(TARGET tenchu_game)
 endif()
 add_custom_command(TARGET TenchuZ POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E copy_if_different ${TENCHU_FFMPEG_DLLS} "$<TARGET_FILE_DIR:TenchuZ>")
+
+# Plugins (runtime/kernel/plugin_api.h): DLLs the game loads from <game folder>/plugins. Shinobi Combat
+# is the first; it needs nothing from the runtime but that header. Windows only for now.
+if(WIN32)
+    add_library(ShinobiCombat SHARED plugins/combat/combat_plugin.cpp)
+    set_target_properties(ShinobiCombat PROPERTIES PREFIX ""
+        RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/plugins"
+        RUNTIME_OUTPUT_DIRECTORY_RELEASE "${CMAKE_BINARY_DIR}/plugins"
+        RUNTIME_OUTPUT_DIRECTORY_DEBUG "${CMAKE_BINARY_DIR}/plugins")
+    add_dependencies(TenchuZ ShinobiCombat)
+endif()
 # Translated code recurses deeply on the host stack (Linux: guest threads get their own size).
 if(WIN32)
     target_link_options(TenchuZ PRIVATE /STACK:16777216 /DEBUG /OPT:REF /OPT:NOICF)

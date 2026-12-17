@@ -1,0 +1,15 @@
+#pragma once
+// Plugin loader (plugin_api.h): finds DLLs in <exe folder>/plugins and <mods folder>/plugins the
+// first time a hook is needed, and chains their hooks. With no plugins every call is a no-op.
+#include <cstdint>
+
+namespace tz::plugins {
+
+void applyFrame();
+void noteInput(uint8_t leftTrigger);
+void adjustDamage(uint32_t target, uint32_t attacker, double& damage);
+double adjustGuardGauge(uint32_t character, double gauge);
+float runSpeedScale();
+double landingStaggerHeight(double original);
+
+}  // namespace tz::plugins
