@@ -12,12 +12,14 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cmath>
 #include <cstdarg>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <map>
 #include <string>
 
 #ifdef _WIN32
@@ -61,6 +63,9 @@ struct Config {
     float jumpHeight = 1.15f;
     float gravity = 1.0f;
     float landingStaggerHeight = 900.0f;  // the game's own is 600
+    // Grappling hook
+    float grappleSpeed = 1.6f;   // pull speed
+    float grappleRange = 1.5f;   // reach (aiming ray and hit distance)
 };
 
 Config g_config;
@@ -101,6 +106,11 @@ jump_height = 1.15
 gravity = 1.0
 ; Falls shorter than this land without a stagger (game units, the game's own: 600).
 landing_stagger_height = 900
+
+; --- Grappling hook --------------------------------------------------------------
+; How fast the hook pulls you and how far it reaches (1.0 = the game's own: 1100 units).
+grapple_speed = 1.6
+grapple_range = 1.5
 )";
 
 float parseFloat(const std::string& v, float fallback) {
@@ -149,6 +159,8 @@ void load() {
         else if (key == "jump_height") c.jumpHeight = parseFloat(value, c.jumpHeight);
         else if (key == "gravity") c.gravity = parseFloat(value, c.gravity);
         else if (key == "landing_stagger_height") c.landingStaggerHeight = parseFloat(value, c.landingStaggerHeight);
+        else if (key == "grapple_speed") c.grappleSpeed = parseFloat(value, c.grappleSpeed);
+        else if (key == "grapple_range") c.grappleRange = parseFloat(value, c.grappleRange);
     }
     c.damageDealt = std::clamp(c.damageDealt, 0.0f, 20.0f);
     c.damageTaken = std::clamp(c.damageTaken, 0.0f, 20.0f);
@@ -158,6 +170,8 @@ void load() {
     c.runSpeed = std::clamp(c.runSpeed, 0.25f, 4.0f);
     c.jumpHeight = std::clamp(c.jumpHeight, 0.25f, 4.0f);
     c.gravity = std::clamp(c.gravity, 0.25f, 4.0f);
+    c.grappleSpeed = std::clamp(c.grappleSpeed, 0.25f, 6.0f);
+    c.grappleRange = std::clamp(c.grappleRange, 0.5f, 4.0f);
     logf("[combat] %s (%s): damage x%.2f/x%.2f, guard x%.2f/x%.2f, deflect %d ms, run x%.2f, jump x%.2f",
          c.enabled ? "on" : "off", path.string().c_str(), c.damageDealt, c.damageTaken, c.guardDamageToEnemies,
          c.guardDamageToPlayer, c.deflectWindowMs, c.runSpeed, c.jumpHeight);
@@ -208,6 +222,8 @@ struct Patch {
 };
 Patch g_jumpRows[] = {{0x829D49B4}, {0x829D49F4}, {0x829D4A34}, {0x829D4A54}};  // rows 0/2/4/5 height
 Patch g_gravityWord[] = {{0x8200E600}};
+Patch g_zipSpeed[] = {{0x820242D4}};     // grapple pull speed
+Patch g_hitDistance[] = {{0x820242BC}};  // grapple hit distance, squared (1100^2)
 
 void scalePatches(Patch* patches, size_t count, float scale, bool yield) {
     for (size_t i = 0; i < count; ++i) {
@@ -226,6 +242,47 @@ void scalePatches(Patch* patches, size_t count, float scale, bool yield) {
 bool cheatOn(const char* id) { return g_api->cheatEnabled(id) != 0; }
 
 
+// Discovery aid, TENCHU_TRACE=combatprobe: logs when small integer fields of the player (state
+// numbers: idle, run, grapple, stealth kill...) change, and each enemy's AI state (+0x1420), life
+// and guard gauge. Do one action at a time (a grab, a stealth kill, a dodge) and send the log.
+void probe() {
+    static const bool on = traceOn("combatprobe");
+    if (!on) return;
+    constexpr uint32_t kWords = 0x1800 / 4;
+    static uint32_t previous[kWords];
+    static uint32_t lastPlayer = 0;
+    static bool havePrevious = false;
+    const uint32_t p = player();
+    if (p != lastPlayer) {
+        lastPlayer = p;
+        havePrevious = false;
+    }
+    if (p) {
+        for (uint32_t i = 0; i < kWords; ++i) {
+            const uint32_t value = load32(p + i * 4);
+            if (havePrevious && value != previous[i] && value < 0x100 && previous[i] < 0x100)
+                logf("[probe] player+0x%X: %u -> %u", i * 4, previous[i], value);
+            previous[i] = value;
+        }
+        havePrevious = true;
+    }
+    struct Seen { uint32_t state; float life, gauge; };
+    static std::map<uint32_t, Seen> enemies;
+    const uint32_t count = std::min<uint32_t>(load32(0x82B58E6C), 64);
+    for (uint32_t i = 0; i < count; ++i) {
+        const uint32_t e = load32(0x82B57930 + 4 * i);
+        if (!e || e == p) continue;
+        const Seen now{load32(e + 0x1420), loadFloat(e + 0x118C), loadFloat(e + kGauge)};
+        auto [it, fresh] = enemies.try_emplace(e, now);
+        if (!fresh && (it->second.state != now.state || it->second.life != now.life ||
+                       std::abs(it->second.gauge - now.gauge) > 0.5f)) {
+            logf("[probe] enemy %08X: state %u -> %u, life %.1f -> %.1f, guard %.1f -> %.1f", e, it->second.state,
+                 now.state, it->second.life, now.life, it->second.gauge, now.gauge);
+            it->second = now;
+        }
+    }
+}
+
 void noteInput(uint8_t leftTrigger) {
     const bool down = leftTrigger > 100;
     if (down && !g_guardHeld.exchange(true)) g_guardDownAt = nowMs();
@@ -241,6 +298,9 @@ void applyFrame() {
 
     scalePatches(g_jumpRows, 4, c.jumpHeight, cheatOn("jump"));
     scalePatches(g_gravityWord, 1, c.gravity, cheatOn("gravity"));
+    scalePatches(g_zipSpeed, 1, c.grappleSpeed, cheatOn("zip"));
+    scalePatches(g_hitDistance, 1, c.grappleRange * c.grappleRange, cheatOn("grapple"));
+    probe();
 
     const uint32_t p = player();
     if (!p) return;
@@ -296,6 +356,11 @@ double adjustGuardGauge(uint32_t character, double gauge) {
     return result;
 }
 
+double grappleRayLength(double original) {
+    const Config& c = config();
+    return c.enabled ? original * c.grappleRange : original;
+}
+
 float runSpeedScale() {
     const Config& c = config();
     return c.enabled ? c.runSpeed : 1.0f;
@@ -321,5 +386,6 @@ TZ_EXPORT int TzPluginInit(const TzPluginApi* api, TzPluginHooks* hooks) {
     hooks->adjustGuardGauge = &adjustGuardGauge;
     hooks->runSpeedScale = &runSpeedScale;
     hooks->landingStaggerHeight = &landingStaggerHeight;
+    hooks->grappleRayLength = &grappleRayLength;
     return 0;
 }

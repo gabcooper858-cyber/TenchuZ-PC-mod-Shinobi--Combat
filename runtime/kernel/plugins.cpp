@@ -135,5 +135,11 @@ double landingStaggerHeight(double original) {
         if (p.landingStaggerHeight) height = p.landingStaggerHeight(height);
     return height;
 }
+double grappleRayLength(double original) {
+    double length = original;
+    for (const auto& p : all())
+        if (p.grappleRayLength) length = p.grappleRayLength(length);
+    return length;
+}
 
 }  // namespace tz::plugins

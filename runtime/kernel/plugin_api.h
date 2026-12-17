@@ -43,6 +43,9 @@ typedef struct TzPluginHooks {
     float (*runSpeedScale)(void);
     // Fall height above which a landing staggers (the game's own: 600); return the one to use.
     double (*landingStaggerHeight)(double original);
+    // Grappling hook aiming ray (the game's own: 1400 units); return the length to use.
+    // (Added after the first release: older plugins leave it null.)
+    double (*grappleRayLength)(double original);
 } TzPluginHooks;
 
 #ifdef __cplusplus

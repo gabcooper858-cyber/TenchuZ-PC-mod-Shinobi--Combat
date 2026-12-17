@@ -16,8 +16,10 @@ Settings: `mods/combat.ini` (next to `TenchuZ.ini`), written with comments on th
 | Deflect | `deflect_window_ms`, `deflect_gauge_gain`, `deflect_punish` | Guard pressed (LT) within the window before a hit: the hit costs (almost) no posture and gives some back. Stay on guard and it is an ordinary block. |
 | Posture recovery | `player_posture_regen` | Your gauge refills while you are not holding guard, so attacking and moving recovers it (Sekiro's rhythm). |
 | Movement | `run_speed`, `jump_height`, `gravity`, `landing_stagger_height` | Run speed, jump rows, gravity and the fall height that staggers a landing. The Cheats menu's own Fast run / Super jump / Low gravity stack on top or take over. |
+| Grappling hook | `grapple_speed`, `grapple_range` | Pull speed and reach of the hook (aiming ray and hit distance). The Cheats menu's Fast / Long grapple take over while on. |
 
 Debug: `TENCHU_TRACE=combat` logs every blocked hit (gauge before and after) and every deflect with its timing.
+`TENCHU_TRACE=combatprobe` logs changes of the player's small state fields and each enemy's AI state, life and guard: do one action at a time (a grab, a stealth kill, a dodge) and send the log, so the matching game states can be hooked.
 
 ## Status: not tested in game
 

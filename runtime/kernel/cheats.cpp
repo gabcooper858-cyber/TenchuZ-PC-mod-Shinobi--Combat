@@ -371,6 +371,7 @@ TZ_OVERRIDE(8234BDD0) {
 
 // The grapple's ray length (1400, shared with AI sight) after its load in sub_82363860.
 void GrappleRayLengthMidAsmHook(PPCRegister& f0) {
+    f0.f64 = plugins::grappleRayLength(f0.f64);
     if (enabled(kLongGrapple)) f0.f64 = 2800.0;
 }
 TZ_MIDASM_HOOK1(GrappleRayLengthMidAsmHook);

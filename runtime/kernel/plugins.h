@@ -11,5 +11,6 @@ void adjustDamage(uint32_t target, uint32_t attacker, double& damage);
 double adjustGuardGauge(uint32_t character, double gauge);
 float runSpeedScale();
 double landingStaggerHeight(double original);
+double grappleRayLength(double original);
 
 }  // namespace tz::plugins
