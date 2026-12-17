@@ -64,7 +64,7 @@ Uma experiência que combine:
 
 ### Créditos
 
-- **com auxílio:** calude.
+- **com auxílio:** claude.
 - **Idealização da adaptação:** gabriel cooperzin.
 - **Tenchu Z Recomp:** 8bitninja64 — https://github.com/8bitninja64/TenchuZ-PC
 - **Tenchu Z:** K2 LLC.
