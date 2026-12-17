@@ -64,7 +64,7 @@ Uma experiência que combine:
 
 ### Créditos
 
-- **Idealização da adaptação:** [Seu nome ou apelido].
+- **Idealização da adaptação:** gabriel cooperzin.
 - **Tenchu Z Recomp:** 8bitninja64 — https://github.com/8bitninja64/TenchuZ-PC
 - **Tenchu Z:** K2 LLC.
 - **Sekiro: Shadows Die Twice:** FromSoftware.
