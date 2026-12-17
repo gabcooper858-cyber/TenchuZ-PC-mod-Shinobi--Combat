@@ -14,6 +14,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdarg>
+#include <cctype>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -56,6 +57,9 @@ struct Config {
     int deflectWindowMs = 220;          // 0 = off
     float deflectGaugeGain = 12.0f;     // gauge restored by a successful deflect (of 100)
     float deflectPunish = 0.0f;         // guard damage still taken on a deflect, as a share of the hit
+    // Posture damage from hits that land (not blocked): share of the damage taken off the gauge
+    float postureOnHitEnemies = 0.35f;
+    float postureOnHitPlayer = 0.2f;
     // Posture (your own gauge) recovers while you keep moving
     float playerPostureRegen = 14.0f;   // gauge per second while not blocking (0 = game's own only)
     // Movement
@@ -68,6 +72,9 @@ struct Config {
     float grappleRange = 1.5f;   // reach (aiming ray and hit distance)
     // Inputs
     bool lockOnLatch = false;    // tap RT to lock on, tap again to release (instead of holding)
+    bool blockOnLt = true;       // LT alone blocks (the game wants LT + X)
+    std::string rollButton = "y";  // one button for the roll (the game wants RB + A): y, back, ls, rs, none
+    int rollMs = 170;
     bool disableR3 = false;      // swallow R3 (the first-person view; it also blocks aiming the hook)
     // Over-the-shoulder camera
     float shoulderOffset = 45.0f;   // units to the right (negative = left shoulder), 0 = off
@@ -104,6 +111,12 @@ deflect_gauge_gain = 12
 ; Share of the guard damage you still take on a deflect (0 = none).
 deflect_punish = 0.0
 
+; Posture also drops when a hit lands (not only when blocked): this share of the damage
+; is taken off the target's gauge (0 = off). An empty gauge breaks the guard on the next
+; blocked hit, so pressure builds up like Sekiro's posture.
+posture_on_hit_enemies = 0.35
+posture_on_hit_player = 0.2
+
 ; Posture points per second you recover while not blocking (of 100).
 player_posture_regen = 14
 
@@ -132,6 +145,13 @@ camera_height = 8
 ; drop when your finger moves. Use it only if the game's lock-on needs RT held (if the game already
 ; toggles, leave it false or the lock cannot be released).
 lock_on_latch = false
+; Block with LT alone (the game wants LT + X): hold LT, you guard. It also makes the deflect
+; window start the moment you block.
+block_on_lt = true
+; One button for the roll (the game wants RB + A, plus the left stick for the direction):
+; y (replaces "recenter camera"), back, ls, rs, or none. The stick still picks the direction.
+roll_button = y
+roll_ms = 170
 ; Swallow R3, the button that opens the first-person view. It is also how the hook is aimed, so
 ; the grappling hook stops working while this is true.
 disable_r3 = false
@@ -178,6 +198,8 @@ void load() {
         else if (key == "deflect_window_ms") c.deflectWindowMs = int(parseFloat(value, float(c.deflectWindowMs)));
         else if (key == "deflect_gauge_gain") c.deflectGaugeGain = parseFloat(value, c.deflectGaugeGain);
         else if (key == "deflect_punish") c.deflectPunish = parseFloat(value, c.deflectPunish);
+        else if (key == "posture_on_hit_enemies") c.postureOnHitEnemies = parseFloat(value, c.postureOnHitEnemies);
+        else if (key == "posture_on_hit_player") c.postureOnHitPlayer = parseFloat(value, c.postureOnHitPlayer);
         else if (key == "player_posture_regen") c.playerPostureRegen = parseFloat(value, c.playerPostureRegen);
         else if (key == "run_speed") c.runSpeed = parseFloat(value, c.runSpeed);
         else if (key == "jump_height") c.jumpHeight = parseFloat(value, c.jumpHeight);
@@ -189,6 +211,9 @@ void load() {
         else if (key == "camera_distance") c.cameraDistance = parseFloat(value, c.cameraDistance);
         else if (key == "camera_height") c.cameraHeight = parseFloat(value, c.cameraHeight);
         else if (key == "lock_on_latch") c.lockOnLatch = parseBool(value, c.lockOnLatch);
+        else if (key == "block_on_lt") c.blockOnLt = parseBool(value, c.blockOnLt);
+        else if (key == "roll_button") c.rollButton = value;
+        else if (key == "roll_ms") c.rollMs = int(parseFloat(value, float(c.rollMs)));
         else if (key == "disable_r3") c.disableR3 = parseBool(value, c.disableR3);
     }
     c.damageDealt = std::clamp(c.damageDealt, 0.0f, 20.0f);
@@ -204,6 +229,8 @@ void load() {
     c.shoulderOffset = std::clamp(c.shoulderOffset, -200.0f, 200.0f);
     c.cameraDistance = std::clamp(c.cameraDistance, 0.3f, 2.0f);
     c.cameraHeight = std::clamp(c.cameraHeight, -100.0f, 100.0f);
+    c.rollMs = std::clamp(c.rollMs, 80, 600);
+    std::transform(c.rollButton.begin(), c.rollButton.end(), c.rollButton.begin(), [](unsigned char ch) { return char(std::tolower(ch)); });
     logf("[combat] %s (%s): damage x%.2f/x%.2f, guard x%.2f/x%.2f, deflect %d ms, run x%.2f, jump x%.2f",
          c.enabled ? "on" : "off", path.string().c_str(), c.damageDealt, c.damageTaken, c.guardDamageToEnemies,
          c.guardDamageToPlayer, c.deflectWindowMs, c.runSpeed, c.jumpHeight);
@@ -346,18 +373,31 @@ void applyFrame() {
     }
 }
 
+// Posture lost to a landed hit. Never below 1: the break itself happens at the next blocked hit
+// (the game's own test), so nothing here can leave a character in a state the game does not know.
+void dropPosture(uint32_t character, double amount) {
+    if (amount <= 0.0) return;
+    const float gauge = loadFloat(character + kGauge);
+    if (!(gauge > 1.0f)) return;
+    storeFloat(character + kGauge, float(std::max(1.0, double(gauge) - amount)));
+}
+
 void adjustDamage(uint32_t target, uint32_t attacker, double* damagePtr) {
     double& damage = *damagePtr;
     const Config& c = config();
     if (!c.enabled || !target || damage <= 0.0 || damage >= 1000.0) return;  // heals and stealth kills untouched
     if (playerType(target)) {
         damage *= c.damageTaken;
+        dropPosture(target, damage * c.postureOnHitPlayer);
         return;
     }
     const uint32_t p = load32(0x82B58A58);
     const uint32_t type = attacker ? load32(attacker + 0xA0) : 0;
     const bool byPlayer = (type & 0x1000) || ((type & 0x10000) && p && load32(attacker + 0xCC) == load32(p + 0x9C));
-    if (byPlayer) damage *= c.damageDealt;
+    if (byPlayer) {
+        damage *= c.damageDealt;
+        dropPosture(target, damage * c.postureOnHitEnemies);
+    }
 }
 
 double adjustGuardGauge(uint32_t character, double gauge) {
@@ -420,20 +460,54 @@ void adjustCamera(float* eye, float* target) {
     target[1] += c.cameraHeight;
 }
 
+uint16_t rollButtonBit(const std::string& name) {
+    if (name == "y") return 0x8000;
+    if (name == "back") return 0x0020;
+    if (name == "ls") return 0x0040;
+    if (name == "rs") return 0x0080;
+    return 0;
+}
+
+// Input simplifications on the XInput bits the game reads: LB 0x100, RB 0x200, A 0x1000, X 0x4000.
 void filterPad(TzPad* pad) {
     const Config& c = config();
     if (c.disableR3) pad->buttons &= ~uint16_t(0x0080);
-    if (!c.lockOnLatch) return;
-    static bool rawDown = false, latched = false, suppress = false;
-    const bool down = pad->rightTrigger > 30;
-    if (down && !rawDown) {
-        latched = !latched;
-        suppress = !latched;  // toggled off: no trigger until the finger is up
+
+    // Roll on one button: RB, then A a moment later, held for rollMs (the stick keeps choosing the direction).
+    static int64_t rollStart = 0;
+    static bool rollPrev = false;
+    if (const uint16_t bit = rollButtonBit(c.rollButton)) {
+        const bool down = (pad->buttons & bit) != 0;
+        if (down && !rollPrev) rollStart = nowMs();
+        rollPrev = down;
+        pad->buttons &= ~bit;
+        if (rollStart) {
+            const int64_t t = nowMs() - rollStart;
+            if (t < c.rollMs) {
+                pad->buttons |= 0x0200;
+                if (t >= 40) pad->buttons |= 0x1000;
+            } else {
+                rollStart = 0;
+            }
+        }
     }
-    if (!down) suppress = false;
-    rawDown = down;
-    if (latched) pad->rightTrigger = 255;
-    else if (suppress) pad->rightTrigger = 0;
+
+    // Block on LT alone.
+    if (c.blockOnLt && pad->leftTrigger > 100 && !(pad->buttons & 0x1000)) pad->buttons |= 0x4000;
+
+    // Lock-on latch on RT.
+    if (c.lockOnLatch) {
+        static bool rawDown = false, latched = false, suppress = false;
+        const bool down = pad->rightTrigger > 30;
+        if (down && !rawDown) {
+            latched = !latched;
+            suppress = !latched;  // toggled off: no trigger until the finger is up
+        }
+        if (!down) suppress = false;
+        rawDown = down;
+        if (latched) pad->rightTrigger = 255;
+        else if (suppress) pad->rightTrigger = 0;
+    }
 }
 
 double grappleRayLength(double original) {
