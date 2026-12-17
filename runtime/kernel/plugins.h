@@ -3,6 +3,8 @@
 // first time a hook is needed, and chains their hooks. With no plugins every call is a no-op.
 #include <cstdint>
 
+#include "kernel/plugin_api.h"
+
 namespace tz::plugins {
 
 void applyFrame();
@@ -12,5 +14,7 @@ double adjustGuardGauge(uint32_t character, double gauge);
 float runSpeedScale();
 double landingStaggerHeight(double original);
 double grappleRayLength(double original);
+void adjustCamera(float* eye, float* target);
+void filterPad(TzPad& pad);
 
 }  // namespace tz::plugins

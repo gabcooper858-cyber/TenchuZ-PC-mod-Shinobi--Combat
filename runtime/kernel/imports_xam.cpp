@@ -577,7 +577,19 @@ TZ_IMPORT(XamInputGetState) {
         static std::atomic<uint32_t> packet{0};
         state.dwPacketNumber = ++packet;
     }
-    if (ctx.r3.u32 == 0) plugins::noteInput(state.Gamepad.bLeftTrigger);  // plugins: deflect timing
+    if (ctx.r3.u32 == 0) {  // plugins: remap/latch inputs, then deflect timing
+        TzPad pad{state.Gamepad.wButtons, state.Gamepad.bLeftTrigger, state.Gamepad.bRightTrigger,
+                  state.Gamepad.sThumbLX,  state.Gamepad.sThumbLY,    state.Gamepad.sThumbRX, state.Gamepad.sThumbRY};
+        plugins::filterPad(pad);
+        state.Gamepad.wButtons = pad.buttons;
+        state.Gamepad.bLeftTrigger = pad.leftTrigger;
+        state.Gamepad.bRightTrigger = pad.rightTrigger;
+        state.Gamepad.sThumbLX = pad.leftX;
+        state.Gamepad.sThumbLY = pad.leftY;
+        state.Gamepad.sThumbRX = pad.rightX;
+        state.Gamepad.sThumbRY = pad.rightY;
+        plugins::noteInput(state.Gamepad.bLeftTrigger);
+    }
     const uint32_t out = ctx.r5.u32;
     store32(out + 0, state.dwPacketNumber);
     store16(out + 4, state.Gamepad.wButtons);

@@ -15,6 +15,14 @@
 extern "C" {
 #endif
 
+// Player 1's pad as the game is about to read it (XInput layout: buttons 0x1000 A, 0x2000 B, 0x4000 X,
+// 0x8000 Y, 0x0100 LB, 0x0200 RB, 0x0040 L3, 0x0080 R3, 0x0010 Start, 0x0020 Back, d-pad 1/2/4/8).
+typedef struct TzPad {
+    uint16_t buttons;
+    uint8_t leftTrigger, rightTrigger;
+    int16_t leftX, leftY, rightX, rightY;
+} TzPad;
+
 typedef struct TzPluginApi {
     uint32_t version;  // TZ_PLUGIN_API_VERSION of the game
     uint32_t size;     // sizeof(TzPluginApi) in the game
@@ -46,6 +54,13 @@ typedef struct TzPluginHooks {
     // Grappling hook aiming ray (the game's own: 1400 units); return the length to use.
     // (Added after the first release: older plugins leave it null.)
     double (*grappleRayLength)(double original);
+    // The gameplay camera as the renderer gets it each frame: eye[4] and target[4] (x, y, z, w) in
+    // world units, both modifiable. Cutscene and first-person cameras pass through too: check
+    // distances before moving them. (Added after the first release: older plugins leave it null.)
+    void (*adjustCamera)(float* eye, float* target);
+    // Player 1's pad at every poll, after the game's remapping and before the game reads it: change
+    // the fields to remap, latch or suppress inputs. (Added after the first release.)
+    void (*filterPad)(TzPad* pad);
 } TzPluginHooks;
 
 #ifdef __cplusplus

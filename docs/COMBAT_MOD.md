@@ -17,6 +17,8 @@ Settings: `mods/combat.ini` (next to `TenchuZ.ini`), written with comments on th
 | Posture recovery | `player_posture_regen` | Your gauge refills while you are not holding guard, so attacking and moving recovers it (Sekiro's rhythm). |
 | Movement | `run_speed`, `jump_height`, `gravity`, `landing_stagger_height` | Run speed, jump rows, gravity and the fall height that staggers a landing. The Cheats menu's own Fast run / Super jump / Low gravity stack on top or take over. |
 | Grappling hook | `grapple_speed`, `grapple_range` | Pull speed and reach of the hook (aiming ray and hit distance). The Cheats menu's Fast / Long grapple take over while on. |
+| Camera | `camera_shoulder_offset`, `camera_distance`, `camera_height` | Over-the-shoulder follow camera (sideways offset, closer, higher). Cutscenes and first-person are left alone; negative offset = left shoulder. |
+| Inputs | `lock_on_latch`, `disable_r3` | Lock-on on a tap of RT (tap again to release); optionally swallow R3 (first-person view, also the hook's aim). Both off by default. |
 
 Debug: `TENCHU_TRACE=combat` logs every blocked hit (gauge before and after) and every deflect with its timing.
 `TENCHU_TRACE=combatprobe` logs changes of the player's small state fields and each enemy's AI state, life and guard: do one action at a time (a grab, a stealth kill, a dodge) and send the log, so the matching game states can be hooked.

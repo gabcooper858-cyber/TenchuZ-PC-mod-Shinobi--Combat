@@ -2,6 +2,7 @@
 // code; TENCHU_TRACE=verifynative also runs the original and reports differences,
 // nonative disables them) and frame-rate fixes for code written for 30 fps.
 #include "kernel.h"
+#include "plugins.h"
 #include "network.h"
 #include "kernel/memory.h"
 #include "host/settings.h"
@@ -254,6 +255,7 @@ TZ_OVERRIDE(823E1328) {
             CameraSteps& steps = it->second;
             float shown[8];
             for (int i = 0; i < 8; ++i) shown[i] = steps.previous[i] + (steps.current[i] - steps.previous[i]) * steps.fraction;
+            plugins::adjustCamera(shown, shown + 4);  // plugins (Shinobi Combat): shoulder camera
             writeCamera(camera, shown);  // the copy stores these after this call
             steps.shown = true;
             setVector(ctx.v1, shown);      // eye

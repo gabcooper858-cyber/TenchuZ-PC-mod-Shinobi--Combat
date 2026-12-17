@@ -66,6 +66,13 @@ struct Config {
     // Grappling hook
     float grappleSpeed = 1.6f;   // pull speed
     float grappleRange = 1.5f;   // reach (aiming ray and hit distance)
+    // Inputs
+    bool lockOnLatch = false;    // tap RT to lock on, tap again to release (instead of holding)
+    bool disableR3 = false;      // swallow R3 (the first-person view; it also blocks aiming the hook)
+    // Over-the-shoulder camera
+    float shoulderOffset = 45.0f;   // units to the right (negative = left shoulder), 0 = off
+    float cameraDistance = 0.9f;    // the follow distance, as a share of the game's own
+    float cameraHeight = 8.0f;      // units up
 };
 
 Config g_config;
@@ -111,6 +118,23 @@ landing_stagger_height = 900
 ; How fast the hook pulls you and how far it reaches (1.0 = the game's own: 1100 units).
 grapple_speed = 1.6
 grapple_range = 1.5
+
+; --- Over-the-shoulder camera ----------------------------------------------------
+; Shifts the third-person camera sideways (units; negative = left shoulder, 0 = off),
+; brings it closer (1.0 = the game's own distance) and raises it. Cutscenes and the
+; first-person view are left alone. If the shoulder is on the wrong side, flip the sign.
+camera_shoulder_offset = 45
+camera_distance = 0.9
+camera_height = 8
+
+; --- Inputs ------------------------------------------------------------------------
+; Lock-on latch: tap the lock-on trigger (RT) to lock, tap again to release, so the lock does not
+; drop when your finger moves. Use it only if the game's lock-on needs RT held (if the game already
+; toggles, leave it false or the lock cannot be released).
+lock_on_latch = false
+; Swallow R3, the button that opens the first-person view. It is also how the hook is aimed, so
+; the grappling hook stops working while this is true.
+disable_r3 = false
 )";
 
 float parseFloat(const std::string& v, float fallback) {
@@ -161,6 +185,11 @@ void load() {
         else if (key == "landing_stagger_height") c.landingStaggerHeight = parseFloat(value, c.landingStaggerHeight);
         else if (key == "grapple_speed") c.grappleSpeed = parseFloat(value, c.grappleSpeed);
         else if (key == "grapple_range") c.grappleRange = parseFloat(value, c.grappleRange);
+        else if (key == "camera_shoulder_offset") c.shoulderOffset = parseFloat(value, c.shoulderOffset);
+        else if (key == "camera_distance") c.cameraDistance = parseFloat(value, c.cameraDistance);
+        else if (key == "camera_height") c.cameraHeight = parseFloat(value, c.cameraHeight);
+        else if (key == "lock_on_latch") c.lockOnLatch = parseBool(value, c.lockOnLatch);
+        else if (key == "disable_r3") c.disableR3 = parseBool(value, c.disableR3);
     }
     c.damageDealt = std::clamp(c.damageDealt, 0.0f, 20.0f);
     c.damageTaken = std::clamp(c.damageTaken, 0.0f, 20.0f);
@@ -172,6 +201,9 @@ void load() {
     c.gravity = std::clamp(c.gravity, 0.25f, 4.0f);
     c.grappleSpeed = std::clamp(c.grappleSpeed, 0.25f, 6.0f);
     c.grappleRange = std::clamp(c.grappleRange, 0.5f, 4.0f);
+    c.shoulderOffset = std::clamp(c.shoulderOffset, -200.0f, 200.0f);
+    c.cameraDistance = std::clamp(c.cameraDistance, 0.3f, 2.0f);
+    c.cameraHeight = std::clamp(c.cameraHeight, -100.0f, 100.0f);
     logf("[combat] %s (%s): damage x%.2f/x%.2f, guard x%.2f/x%.2f, deflect %d ms, run x%.2f, jump x%.2f",
          c.enabled ? "on" : "off", path.string().c_str(), c.damageDealt, c.damageTaken, c.guardDamageToEnemies,
          c.guardDamageToPlayer, c.deflectWindowMs, c.runSpeed, c.jumpHeight);
@@ -356,6 +388,54 @@ double adjustGuardGauge(uint32_t character, double gauge) {
     return result;
 }
 
+float distance3(const float* a, const float* b) {
+    const float x = a[0] - b[0], y = a[1] - b[1], z = a[2] - b[2];
+    return std::sqrt(x * x + y * y + z * z);
+}
+
+// Over-the-shoulder camera: only for the gameplay follow camera (target near the player, eye
+// well back), so first-person views and cutscene cameras pass through untouched. World is y-up,
+// left-handed (Direct3D): right = up x forward.
+void adjustCamera(float* eye, float* target) {
+    const Config& c = config();
+    if (!c.enabled || (c.shoulderOffset == 0.0f && c.cameraDistance == 1.0f && c.cameraHeight == 0.0f)) return;
+    const uint32_t p = player();
+    if (!p) return;
+    const float position[3] = {loadFloat(p + 0x70), loadFloat(p + 0x74), loadFloat(p + 0x78)};
+    const float away = distance3(eye, target);
+    if (!(away > 100.0f) || !(away < 1000.0f) || distance3(target, position) > 300.0f) return;
+    float forward[3] = {target[0] - eye[0], target[1] - eye[1], target[2] - eye[2]};
+    for (float& v : forward) v /= away;
+    float right[3] = {forward[2], 0.0f, -forward[0]};  // (0,1,0) x forward
+    const float flat = std::sqrt(right[0] * right[0] + right[2] * right[2]);
+    if (flat < 0.05f) return;  // looking straight up or down
+    right[0] /= flat;
+    right[2] /= flat;
+    for (int i = 0; i < 3; ++i) eye[i] = target[i] + (eye[i] - target[i]) * c.cameraDistance;
+    for (int i = 0; i < 3; ++i) {
+        eye[i] += right[i] * c.shoulderOffset;
+        target[i] += right[i] * c.shoulderOffset;
+    }
+    eye[1] += c.cameraHeight;
+    target[1] += c.cameraHeight;
+}
+
+void filterPad(TzPad* pad) {
+    const Config& c = config();
+    if (c.disableR3) pad->buttons &= ~uint16_t(0x0080);
+    if (!c.lockOnLatch) return;
+    static bool rawDown = false, latched = false, suppress = false;
+    const bool down = pad->rightTrigger > 30;
+    if (down && !rawDown) {
+        latched = !latched;
+        suppress = !latched;  // toggled off: no trigger until the finger is up
+    }
+    if (!down) suppress = false;
+    rawDown = down;
+    if (latched) pad->rightTrigger = 255;
+    else if (suppress) pad->rightTrigger = 0;
+}
+
 double grappleRayLength(double original) {
     const Config& c = config();
     return c.enabled ? original * c.grappleRange : original;
@@ -387,5 +467,7 @@ TZ_EXPORT int TzPluginInit(const TzPluginApi* api, TzPluginHooks* hooks) {
     hooks->runSpeedScale = &runSpeedScale;
     hooks->landingStaggerHeight = &landingStaggerHeight;
     hooks->grappleRayLength = &grappleRayLength;
+    hooks->adjustCamera = &adjustCamera;
+    hooks->filterPad = &filterPad;
     return 0;
 }

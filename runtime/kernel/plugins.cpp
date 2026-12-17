@@ -141,5 +141,13 @@ double grappleRayLength(double original) {
         if (p.grappleRayLength) length = p.grappleRayLength(length);
     return length;
 }
+void adjustCamera(float* eye, float* target) {
+    for (const auto& p : all())
+        if (p.adjustCamera) p.adjustCamera(eye, target);
+}
+void filterPad(TzPad& pad) {
+    for (const auto& p : all())
+        if (p.filterPad) p.filterPad(&pad);
+}
 
 }  // namespace tz::plugins
