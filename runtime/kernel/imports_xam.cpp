@@ -3,6 +3,7 @@
 #include "kernel.h"
 #include "network.h"
 #include "control.h"
+#include "plugins.h"
 #include "host/gamepad.h"
 #include "host/overlay.h"
 #include "host/input.h"
@@ -576,6 +577,7 @@ TZ_IMPORT(XamInputGetState) {
         static std::atomic<uint32_t> packet{0};
         state.dwPacketNumber = ++packet;
     }
+    if (ctx.r3.u32 == 0) plugins::noteInput(state.Gamepad.bLeftTrigger);  // plugins: deflect timing
     const uint32_t out = ctx.r5.u32;
     store32(out + 0, state.dwPacketNumber);
     store16(out + 4, state.Gamepad.wButtons);

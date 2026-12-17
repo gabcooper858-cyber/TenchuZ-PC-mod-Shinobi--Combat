@@ -4,6 +4,8 @@
 // (MGR+0xA0: money, skills, costumes, mission stats) and the inventory (MGR+0x470).
 #include "kernel/cheats.h"
 
+#include "kernel/plugins.h"
+
 #include "kernel/kernel.h"
 #include "kernel/memory.h"
 #include "guest/host.h"
@@ -205,6 +207,7 @@ std::string message() {
 }
 
 void applyFrame() {
+    plugins::applyFrame();
     for (int i = 0; i < kCount; ++i)
         if (kInfo[i].action && g_requested[i].exchange(false)) runAction(i);
     applyPatches(kSuperJump, g_jumpPatches);
@@ -250,6 +253,11 @@ using namespace tz::cheats;
 TZ_OVERRIDE(822D8C20) {
     const uint32_t target = ctx.r3.u32;
     const double damage = ctx.f1.f64;
+    {   // plugins (Shinobi Combat): rebalanced damage (before the cheats, which then win)
+        double scaled = damage;
+        plugins::adjustDamage(target, ctx.r5.u32, scaled);
+        ctx.f1.f64 = scaled;
+    }
     if (target && (enabled(kInfiniteHealth) || enabled(kOneHitKills))) {
         if (playerType(target)) {
             if (enabled(kInfiniteHealth)) ctx.f1.f64 = 0.0;
@@ -300,6 +308,7 @@ TZ_OVERRIDE(82363458) {
 TZ_OVERRIDE(8233F240) {
     __imp__sub_8233F240(ctx, base);
     const bool run = enabled(kFastRun);
+    ctx.f1.f64 *= plugins::runSpeedScale();
     if (run) ctx.f1.f64 *= kRunScale;
     g_runApplied = run;
 }
@@ -369,12 +378,14 @@ TZ_MIDASM_HOOK1(GrappleRayLengthMidAsmHook);
 // The player's guard gauge after a blocked hit (sub_822DDF68: r31 the character, f0 the gauge
 // minus the hit's guard damage; not above 0 breaks the guard).
 void GuardBreakMidAsmHook(PPCRegister& f0, PPCRegister& r31) {
+    f0.f64 = plugins::adjustGuardGauge(r31.u32, f0.f64);  // plugins (Shinobi Combat): deflect and posture pressure
     if (enabled(kUnbreakableGuard) && playerType(r31.u32)) f0.f64 = 100.0;
 }
 TZ_MIDASM_HOOK2(GuardBreakMidAsmHook);
 
 // Fall height above which the player lands with a stagger (600, shared constant).
 void SoftLandingMidAsmHook(PPCRegister& f13) {
+    f13.f64 = plugins::landingStaggerHeight(f13.f64);
     if (enabled(kSoftLanding)) f13.f64 = 1e9;
 }
 TZ_MIDASM_HOOK1(SoftLandingMidAsmHook);

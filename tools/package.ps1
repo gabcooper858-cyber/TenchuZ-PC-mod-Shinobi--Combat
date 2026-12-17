@@ -32,6 +32,8 @@ function Copy-To([string]$destination, [string[]]$sources) {
 # The runtime and the libraries it loads (the game module is built on the player's PC).
 Copy-To "." (@("$BuildDir/TenchuZ.exe", "assets/gamecontrollerdb.txt", "README.md", "COPYING", "Setup.cmd") +
   @(Get-ChildItem "$BuildDir/*.dll" | Where-Object { $_.Name -ne "tenchu_game.dll" } | ForEach-Object FullName))
+# Plugins (runtime/kernel/plugin_api.h, docs/PLUGINS.md): DLLs the game loads from plugins/.
+if (Test-Path "$BuildDir/plugins") { Copy-To "plugins" @(Get-ChildItem "$BuildDir/plugins/*.dll" | ForEach-Object FullName) }
 # The Visual C++ runtime, app-local, for PCs without the redistributable.
 . "$PSScriptRoot\vsenv.ps1"
 $redist = Get-ChildItem "$env:VCToolsRedistDir\x64\Microsoft.VC*.CRT" -Directory | Select-Object -First 1

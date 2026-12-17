@@ -1,0 +1,325 @@
+// Shinobi Combat: a TenchuZ plugin (runtime/kernel/plugin_api.h). Combat overhaul mod. Addresses come from the translated code (CLAUDE.md, "Cheats"):
+// characters keep life at +0x118C (max +0x1188) and the guard gauge at +0x1190 (full = 100, a
+// guard breaks when it is not above 0); the player is *0x82B58A58; AI list u32[64] at 0x82B57930,
+// count 0x82B58E6C; every hit goes through sub_822D8C20; sub_822DDF68 tests the gauge after a
+// blocked hit; sub_8233F240 computes the player's top run speed; jump table 0x829D4998.
+//
+// Design: nothing here replaces game logic. It scales numbers the game already computes (damage,
+// guard damage, run speed, fall height) and rewrites a few float constants, so a game update
+// of the translated code only needs the addresses in this file checked again.
+#include "../../runtime/kernel/plugin_api.h"
+
+#include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <cstdarg>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <string>
+
+#ifdef _WIN32
+#define TZ_EXPORT extern "C" __declspec(dllexport)
+#else
+#define TZ_EXPORT extern "C" __attribute__((visibility("default")))
+#endif
+
+namespace {
+
+const TzPluginApi* g_api = nullptr;
+
+uint32_t load32(uint32_t a) { return g_api->load32(a); }
+void store32(uint32_t a, uint32_t v) { g_api->store32(a, v); }
+void logf(const char* format, ...) {
+    char text[512];
+    va_list args;
+    va_start(args, format);
+    vsnprintf(text, sizeof(text), format, args);
+    va_end(args);
+    g_api->log(text);
+}
+bool traceOn(const char* category) { return g_api->traceEnabled(category) != 0; }
+#define TZ_TRACE(category, ...) do { if (traceOn(category)) logf(__VA_ARGS__); } while (0)
+
+struct Config {
+    bool enabled = true;
+    // Rebalance (multipliers on the damage the game computes)
+    float damageDealt = 1.35f;       // your hits on enemies
+    float damageTaken = 1.25f;       // enemy hits on you
+    float guardDamageToEnemies = 1.5f;  // posture pressure: blocked hits drain an enemy's gauge faster
+    float guardDamageToPlayer = 1.0f;   // ... and yours
+    // Deflect: guard pressed just before the hit
+    int deflectWindowMs = 220;          // 0 = off
+    float deflectGaugeGain = 12.0f;     // gauge restored by a successful deflect (of 100)
+    float deflectPunish = 0.0f;         // guard damage still taken on a deflect, as a share of the hit
+    // Posture (your own gauge) recovers while you keep moving
+    float playerPostureRegen = 14.0f;   // gauge per second while not blocking (0 = game's own only)
+    // Movement
+    float runSpeed = 1.25f;
+    float jumpHeight = 1.15f;
+    float gravity = 1.0f;
+    float landingStaggerHeight = 900.0f;  // the game's own is 600
+};
+
+Config g_config;
+
+std::filesystem::path configPath() {
+    const char* dir = g_api->modsDirUtf8;
+    return std::filesystem::path(std::u8string(reinterpret_cast<const char8_t*>(dir))) / "combat.ini";
+}
+
+const char* kDefaultText = R"(; Shinobi Combat: combat overhaul settings. Edit and restart the game.
+; Delete this file to restore the defaults. Multipliers: 1.0 = the game's own value.
+[combat]
+enabled = true
+
+; --- Balance -------------------------------------------------------------------
+; Damage you deal / take (poison and stealth kills are not scaled).
+damage_dealt = 1.35
+damage_taken = 1.25
+; How fast blocked hits wear down the guard gauge ("posture"). A guard that runs
+; dry breaks and leaves its owner open, as the game already does.
+guard_damage_to_enemies = 1.5
+guard_damage_to_player = 1.0
+
+; --- Deflect (Sekiro-style) ----------------------------------------------------
+; Press guard (LT by default) just before a hit lands: the hit costs no posture
+; and gives some back. 0 turns it off. About 220 ms is generous; 120 is strict.
+deflect_window_ms = 220
+deflect_gauge_gain = 12
+; Share of the guard damage you still take on a deflect (0 = none).
+deflect_punish = 0.0
+
+; Posture points per second you recover while not blocking (of 100).
+player_posture_regen = 14
+
+; --- Movement ------------------------------------------------------------------
+run_speed = 1.25
+jump_height = 1.15
+gravity = 1.0
+; Falls shorter than this land without a stagger (game units, the game's own: 600).
+landing_stagger_height = 900
+)";
+
+float parseFloat(const std::string& v, float fallback) {
+    char* end = nullptr;
+    const float f = std::strtof(v.c_str(), &end);
+    return end == v.c_str() ? fallback : f;
+}
+bool parseBool(const std::string& v, bool fallback) {
+    if (v == "true" || v == "1" || v == "on" || v == "yes") return true;
+    if (v == "false" || v == "0" || v == "off" || v == "no") return false;
+    return fallback;
+}
+std::string trim(std::string s) {
+    const auto b = s.find_first_not_of(" \t\r");
+    if (b == std::string::npos) return "";
+    return s.substr(b, s.find_last_not_of(" \t\r") - b + 1);
+}
+
+void load() {
+    const auto path = configPath();
+    std::error_code ec;
+    if (!std::filesystem::exists(path, ec)) {
+        std::filesystem::create_directories(path.parent_path(), ec);
+        std::ofstream out(path, std::ios::binary);
+        out << kDefaultText;
+    }
+    std::ifstream in(path);
+    std::string line;
+    Config& c = g_config;
+    while (std::getline(in, line)) {
+        const auto comment = line.find(';');
+        if (comment != std::string::npos) line.resize(comment);
+        const auto eq = line.find('=');
+        if (eq == std::string::npos) continue;
+        const std::string key = trim(line.substr(0, eq)), value = trim(line.substr(eq + 1));
+        if (key == "enabled") c.enabled = parseBool(value, c.enabled);
+        else if (key == "damage_dealt") c.damageDealt = parseFloat(value, c.damageDealt);
+        else if (key == "damage_taken") c.damageTaken = parseFloat(value, c.damageTaken);
+        else if (key == "guard_damage_to_enemies") c.guardDamageToEnemies = parseFloat(value, c.guardDamageToEnemies);
+        else if (key == "guard_damage_to_player") c.guardDamageToPlayer = parseFloat(value, c.guardDamageToPlayer);
+        else if (key == "deflect_window_ms") c.deflectWindowMs = int(parseFloat(value, float(c.deflectWindowMs)));
+        else if (key == "deflect_gauge_gain") c.deflectGaugeGain = parseFloat(value, c.deflectGaugeGain);
+        else if (key == "deflect_punish") c.deflectPunish = parseFloat(value, c.deflectPunish);
+        else if (key == "player_posture_regen") c.playerPostureRegen = parseFloat(value, c.playerPostureRegen);
+        else if (key == "run_speed") c.runSpeed = parseFloat(value, c.runSpeed);
+        else if (key == "jump_height") c.jumpHeight = parseFloat(value, c.jumpHeight);
+        else if (key == "gravity") c.gravity = parseFloat(value, c.gravity);
+        else if (key == "landing_stagger_height") c.landingStaggerHeight = parseFloat(value, c.landingStaggerHeight);
+    }
+    c.damageDealt = std::clamp(c.damageDealt, 0.0f, 20.0f);
+    c.damageTaken = std::clamp(c.damageTaken, 0.0f, 20.0f);
+    c.guardDamageToEnemies = std::clamp(c.guardDamageToEnemies, 0.0f, 20.0f);
+    c.guardDamageToPlayer = std::clamp(c.guardDamageToPlayer, 0.0f, 20.0f);
+    c.deflectWindowMs = std::clamp(c.deflectWindowMs, 0, 1000);
+    c.runSpeed = std::clamp(c.runSpeed, 0.25f, 4.0f);
+    c.jumpHeight = std::clamp(c.jumpHeight, 0.25f, 4.0f);
+    c.gravity = std::clamp(c.gravity, 0.25f, 4.0f);
+    logf("[combat] %s (%s): damage x%.2f/x%.2f, guard x%.2f/x%.2f, deflect %d ms, run x%.2f, jump x%.2f",
+         c.enabled ? "on" : "off", path.string().c_str(), c.damageDealt, c.damageTaken, c.guardDamageToEnemies,
+         c.guardDamageToPlayer, c.deflectWindowMs, c.runSpeed, c.jumpHeight);
+}
+
+const Config& config() { return g_config; }
+
+using Clock = std::chrono::steady_clock;
+int64_t nowMs() {
+    return std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now().time_since_epoch()).count();
+}
+
+float loadFloat(uint32_t address) {
+    const uint32_t bits = load32(address);
+    float value;
+    std::memcpy(&value, &bits, 4);
+    return value;
+}
+void storeFloat(uint32_t address, float value) {
+    uint32_t bits;
+    std::memcpy(&bits, &value, 4);
+    store32(address, bits);
+}
+
+uint32_t player() {
+    const uint32_t p = load32(0x82B58A58);
+    return p && load32(p) == 0x82023BC0 ? p : 0;
+}
+bool playerType(uint32_t object) { return object && (load32(object + 0xA0) & 0x1000); }
+
+constexpr uint32_t kGauge = 0x1190;
+constexpr double kGaugeMax = 100.0;
+
+// Guard input: the moment LT went down (ms, 0 = up) and the held state.
+std::atomic<int64_t> g_guardDownAt{0};
+std::atomic<bool> g_guardHeld{false};
+
+// The gauge before this frame's hits: the mid-asm hook sees only the value after the hit.
+std::atomic<float> g_playerGaugeBefore{100.0f};
+int64_t g_lastFrameMs = 0;
+
+// Float constants rewritten while the mod is on (originals kept; the cheats' own patches of
+// the same words win while they are on).
+struct Patch {
+    uint32_t address;
+    uint32_t original = 0;
+    bool saved = false;
+};
+Patch g_jumpRows[] = {{0x829D49B4}, {0x829D49F4}, {0x829D4A34}, {0x829D4A54}};  // rows 0/2/4/5 height
+Patch g_gravityWord[] = {{0x8200E600}};
+
+void scalePatches(Patch* patches, size_t count, float scale, bool yield) {
+    for (size_t i = 0; i < count; ++i) {
+        Patch& p = patches[i];
+        if (!p.saved) {
+            p.original = load32(p.address);
+            p.saved = true;
+        }
+        if (yield) continue;  // a cheat owns these words right now
+        float value;
+        std::memcpy(&value, &p.original, 4);
+        storeFloat(p.address, value * scale);
+    }
+}
+
+bool cheatOn(const char* id) { return g_api->cheatEnabled(id) != 0; }
+
+
+void noteInput(uint8_t leftTrigger) {
+    const bool down = leftTrigger > 100;
+    if (down && !g_guardHeld.exchange(true)) g_guardDownAt = nowMs();
+    else if (!down) g_guardHeld = false;
+}
+
+void applyFrame() {
+    const Config& c = config();
+    if (!c.enabled) return;
+    const int64_t now = nowMs();
+    const double dt = g_lastFrameMs ? std::min<double>(0.1, (now - g_lastFrameMs) / 1000.0) : 0.0;
+    g_lastFrameMs = now;
+
+    scalePatches(g_jumpRows, 4, c.jumpHeight, cheatOn("jump"));
+    scalePatches(g_gravityWord, 1, c.gravity, cheatOn("gravity"));
+
+    const uint32_t p = player();
+    if (!p) return;
+    float gauge = loadFloat(p + kGauge);
+    g_playerGaugeBefore = gauge;
+    // Posture recovers while you are not holding guard (the game's own recovery stays).
+    if (c.playerPostureRegen > 0.0f && !g_guardHeld.load() && gauge > 0.0f && gauge < kGaugeMax && dt > 0.0) {
+        gauge = std::min<float>(float(kGaugeMax), gauge + c.playerPostureRegen * float(dt));
+        storeFloat(p + kGauge, gauge);
+        g_playerGaugeBefore = gauge;
+    }
+}
+
+void adjustDamage(uint32_t target, uint32_t attacker, double* damagePtr) {
+    double& damage = *damagePtr;
+    const Config& c = config();
+    if (!c.enabled || !target || damage <= 0.0 || damage >= 1000.0) return;  // heals and stealth kills untouched
+    if (playerType(target)) {
+        damage *= c.damageTaken;
+        return;
+    }
+    const uint32_t p = load32(0x82B58A58);
+    const uint32_t type = attacker ? load32(attacker + 0xA0) : 0;
+    const bool byPlayer = (type & 0x1000) || ((type & 0x10000) && p && load32(attacker + 0xCC) == load32(p + 0x9C));
+    if (byPlayer) damage *= c.damageDealt;
+}
+
+double adjustGuardGauge(uint32_t character, double gauge) {
+    const Config& c = config();
+    if (!c.enabled || !character) return gauge;
+    const bool isPlayer = playerType(character);
+    // Gauge before the hit: tracked per frame for the player; read from the character otherwise
+    // (the game stores the new value after this test).
+    const double before = isPlayer ? double(g_playerGaugeBefore.load()) : double(loadFloat(character + kGauge));
+    double spent = std::max(0.0, before - gauge);
+
+    if (isPlayer) {
+        const int64_t down = g_guardDownAt.load();
+        const bool deflect = c.deflectWindowMs > 0 && g_guardHeld.load() && down && nowMs() - down <= c.deflectWindowMs;
+        if (deflect) {
+            spent *= c.deflectPunish;
+            const double result = std::min(kGaugeMax, before - spent + c.deflectGaugeGain);
+            TZ_TRACE("combat", "[combat] DEFLECT %.1f ms after guard: gauge %.1f -> %.1f", double(nowMs() - down), before, result);
+            return result;
+        }
+        spent *= c.guardDamageToPlayer;
+    } else {
+        spent *= c.guardDamageToEnemies;
+    }
+    const double result = before - spent;
+    TZ_TRACE("combat", "[combat] blocked hit on %08X (%s): gauge %.1f -> %.1f", character, isPlayer ? "player" : "enemy",
+             before, result);
+    return result;
+}
+
+float runSpeedScale() {
+    const Config& c = config();
+    return c.enabled ? c.runSpeed : 1.0f;
+}
+
+double landingStaggerHeight(double original) {
+    const Config& c = config();
+    return c.enabled && c.landingStaggerHeight > original ? c.landingStaggerHeight : original;
+}
+
+
+}  // namespace
+
+TZ_EXPORT int TzPluginInit(const TzPluginApi* api, TzPluginHooks* hooks) {
+    if (!api || api->version != TZ_PLUGIN_API_VERSION || api->size < sizeof(TzPluginApi)) return 1;
+    g_api = api;
+    load();
+    hooks->name = "Shinobi Combat";
+    if (!g_config.enabled) return 2;  // switched off in combat.ini: unload quietly
+    hooks->applyFrame = &applyFrame;
+    hooks->noteInput = &noteInput;
+    hooks->adjustDamage = &adjustDamage;
+    hooks->adjustGuardGauge = &adjustGuardGauge;
+    hooks->runSpeedScale = &runSpeedScale;
+    hooks->landingStaggerHeight = &landingStaggerHeight;
+    return 0;
+}
