@@ -149,7 +149,13 @@ else()
 endif()
 # The version the F1 menu's updater compares with the latest release: the tag for releases.
 include(cmake/BuildVersion.cmake)
-set_source_files_properties(runtime/host/update_check.cpp PROPERTIES COMPILE_DEFINITIONS "TENCHU_VERSION=\"${TENCHU_VERSION}\"")
+# The repository the in-game updater checks: the original's, or a fork's when its CI sets TENCHU_DEFAULT_REPO.
+set(TENCHU_UPDATE_REPO "8bitninja64/TenchuZ-PC")
+if(DEFINED ENV{TENCHU_DEFAULT_REPO} AND "$ENV{TENCHU_DEFAULT_REPO}" MATCHES "^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
+    set(TENCHU_UPDATE_REPO "$ENV{TENCHU_DEFAULT_REPO}")
+endif()
+set_source_files_properties(runtime/host/update_check.cpp PROPERTIES COMPILE_DEFINITIONS
+    "TENCHU_VERSION=\"${TENCHU_VERSION}\";TENCHU_DEFAULT_REPO=\"${TENCHU_UPDATE_REPO}\"")
 if(WIN32)
     target_link_libraries(TenchuRuntime PUBLIC TenchuXenos ws2_32 iphlpapi winhttp bcrypt synchronization xinput winmm shell32 ole32 d3d11 dxgi d3dcompiler xaudio2 dbghelp)
 else()

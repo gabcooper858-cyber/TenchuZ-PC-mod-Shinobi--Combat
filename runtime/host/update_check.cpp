@@ -28,6 +28,10 @@
 
 #include "kernel/kernel.h"
 
+#ifndef TENCHU_DEFAULT_REPO
+// A fork's CI bakes its own repository in (cmake: TENCHU_DEFAULT_REPO), so its builds update from its releases.
+#define TENCHU_DEFAULT_REPO "8bitninja64/TenchuZ-PC"
+#endif
 #ifndef TENCHU_VERSION
 #define TENCHU_VERSION "dev"
 #endif
@@ -663,7 +667,7 @@ const char* version() { return TENCHU_VERSION; }
 const char* repository() {
     static const std::string repo = [] {
         const std::string test = environment("TENCHU_UPDATE_REPO");
-        return test.empty() ? std::string("8bitninja64/TenchuZ-PC") : test;
+        return test.empty() ? std::string(TENCHU_DEFAULT_REPO) : test;
     }();
     return repo.c_str();
 }
