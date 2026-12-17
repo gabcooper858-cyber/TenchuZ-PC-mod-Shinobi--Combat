@@ -72,6 +72,7 @@ struct Config {
     float grappleRange = 1.5f;   // reach (aiming ray and hit distance)
     // Inputs
     bool lockOnLatch = false;    // tap RT to lock on, tap again to release (instead of holding)
+    int blockDelayMs = 90;       // LT must be held this long before the block starts (keeps LT + A, the long jump)
     bool blockOnLt = true;       // LT alone blocks (the game wants LT + X)
     std::string rollButton = "y";  // one button for the roll (the game wants RB + A): y, back, ls, rs, none
     int rollMs = 170;
@@ -148,6 +149,8 @@ lock_on_latch = false
 ; Block with LT alone (the game wants LT + X): hold LT, you guard. It also makes the deflect
 ; window start the moment you block.
 block_on_lt = true
+; The block starts only after LT has been held this long, so LT + A (long jump) still works.
+block_delay_ms = 90
 ; One button for the roll (the game wants RB + A, plus the left stick for the direction):
 ; y (replaces "recenter camera"), back, ls, rs, or none. The stick still picks the direction.
 roll_button = y
@@ -211,6 +214,7 @@ void load() {
         else if (key == "camera_distance") c.cameraDistance = parseFloat(value, c.cameraDistance);
         else if (key == "camera_height") c.cameraHeight = parseFloat(value, c.cameraHeight);
         else if (key == "lock_on_latch") c.lockOnLatch = parseBool(value, c.lockOnLatch);
+        else if (key == "block_delay_ms") c.blockDelayMs = int(parseFloat(value, float(c.blockDelayMs)));
         else if (key == "block_on_lt") c.blockOnLt = parseBool(value, c.blockOnLt);
         else if (key == "roll_button") c.rollButton = value;
         else if (key == "roll_ms") c.rollMs = int(parseFloat(value, float(c.rollMs)));
@@ -230,6 +234,7 @@ void load() {
     c.cameraDistance = std::clamp(c.cameraDistance, 0.3f, 2.0f);
     c.cameraHeight = std::clamp(c.cameraHeight, -100.0f, 100.0f);
     c.rollMs = std::clamp(c.rollMs, 80, 600);
+    c.blockDelayMs = std::clamp(c.blockDelayMs, 0, 500);
     std::transform(c.rollButton.begin(), c.rollButton.end(), c.rollButton.begin(), [](unsigned char ch) { return char(std::tolower(ch)); });
     logf("[combat] %s (%s): damage x%.2f/x%.2f, guard x%.2f/x%.2f, deflect %d ms, run x%.2f, jump x%.2f",
          c.enabled ? "on" : "off", path.string().c_str(), c.damageDealt, c.damageTaken, c.guardDamageToEnemies,
@@ -324,6 +329,20 @@ void probe() {
             previous[i] = value;
         }
         havePrevious = true;
+        // The hook point the grapple verdict stores (player+4416 / +5200): it should appear when you aim at a hookable spot.
+        static float hookPrevious[8] = {};
+        float hookNow[8];
+        for (int i = 0; i < 4; ++i) {
+            hookNow[i] = loadFloat(p + 4416 + i * 4);
+            hookNow[4 + i] = loadFloat(p + 5200 + i * 4);
+        }
+        for (int i = 0; i < 8; ++i)
+            if (!(std::fabs(hookNow[i] - hookPrevious[i]) < 0.5f)) {
+                logf("[probe] hook point: +4416 (%.1f %.1f %.1f %.1f)  +5200 (%.1f %.1f %.1f %.1f)", hookNow[0], hookNow[1],
+                     hookNow[2], hookNow[3], hookNow[4], hookNow[5], hookNow[6], hookNow[7]);
+                std::memcpy(hookPrevious, hookNow, sizeof(hookNow));
+                break;
+            }
     }
     struct Seen { uint32_t state; float life, gauge; };
     static std::map<uint32_t, Seen> enemies;
@@ -493,7 +512,12 @@ void filterPad(TzPad* pad) {
     }
 
     // Block on LT alone.
-    if (c.blockOnLt && pad->leftTrigger > 100 && !(pad->buttons & 0x1000)) pad->buttons |= 0x4000;
+    static int64_t ltDownAt = 0;
+    static bool ltPrev = false;
+    const bool ltDown = pad->leftTrigger > 100;
+    if (ltDown && !ltPrev) ltDownAt = nowMs();
+    ltPrev = ltDown;
+    if (c.blockOnLt && ltDown && !(pad->buttons & 0x1000) && nowMs() - ltDownAt >= c.blockDelayMs) pad->buttons |= 0x4000;
 
     // Lock-on latch on RT.
     if (c.lockOnLatch) {
