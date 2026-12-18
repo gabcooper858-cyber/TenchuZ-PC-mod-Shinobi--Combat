@@ -19,6 +19,7 @@ Settings: `mods/combat.ini` (next to `TenchuZ.ini`), written with comments on th
 | Movement | `run_speed`, `jump_height`, `gravity`, `landing_stagger_height` | Run speed, jump rows, gravity and the fall height that staggers a landing. The Cheats menu's own Fast run / Super jump / Low gravity stack on top or take over. |
 | Grappling hook | `grapple_speed`, `grapple_range` | Pull speed and reach of the hook (aiming ray and hit distance). The Cheats menu's Fast / Long grapple take over while on. |
 | Camera | `camera_shoulder_offset`, `camera_distance`, `camera_height` | Over-the-shoulder follow camera (sideways offset, closer, higher). Cutscenes and first-person are left alone; negative offset = left shoulder. |
+| One-button hook (experimental) | `hook_button` | Taps R3, waits for a hookable point (measured: the vector at player+4416 has w > 1), taps LB, leaves the aim view. Off by default. |
 | Inputs | `block_on_lt`, `roll_button`, `roll_ms`, `lock_on_latch`, `disable_r3` | Block with LT alone; roll on one button (default Y, instead of RB + A, which replaces "recenter camera"); lock-on on a tap of RT (off); swallow R3 (off; it also blocks the hook's aim). |
 
 Debug: `TENCHU_TRACE=combat` logs every blocked hit (gauge before and after) and every deflect with its timing.

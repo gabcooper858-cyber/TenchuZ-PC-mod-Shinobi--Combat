@@ -76,6 +76,7 @@ struct Config {
     bool blockOnLt = true;       // LT alone blocks (the game wants LT + X)
     std::string rollButton = "y";  // one button for the roll (the game wants RB + A): y, back, ls, rs, none
     int rollMs = 170;
+    std::string hookButton = "none";  // one-button hook: enters the aim view, fires if a point is valid, leaves
     bool disableR3 = false;      // swallow R3 (the first-person view; it also blocks aiming the hook)
     // Over-the-shoulder camera
     float shoulderOffset = 45.0f;   // units to the right (negative = left shoulder), 0 = off
@@ -158,6 +159,11 @@ roll_ms = 170
 ; Swallow R3, the button that opens the first-person view. It is also how the hook is aimed, so
 ; the grappling hook stops working while this is true.
 disable_r3 = false
+; One-button hook (experimental): the button taps R3 (aim view), waits for the game to find a
+; hookable point (wall or ledge under the view), taps LB to fire and leaves the aim view. If
+; nothing is hookable within about 0.7 s it leaves again. Turn the camera toward the wall first.
+; Values: none, back, ls, dpad_up, dpad_down, dpad_left, dpad_right (the button's own job is lost).
+hook_button = none
 )";
 
 float parseFloat(const std::string& v, float fallback) {
@@ -218,6 +224,7 @@ void load() {
         else if (key == "block_on_lt") c.blockOnLt = parseBool(value, c.blockOnLt);
         else if (key == "roll_button") c.rollButton = value;
         else if (key == "roll_ms") c.rollMs = int(parseFloat(value, float(c.rollMs)));
+        else if (key == "hook_button") c.hookButton = value;
         else if (key == "disable_r3") c.disableR3 = parseBool(value, c.disableR3);
     }
     c.damageDealt = std::clamp(c.damageDealt, 0.0f, 20.0f);
@@ -235,6 +242,7 @@ void load() {
     c.cameraHeight = std::clamp(c.cameraHeight, -100.0f, 100.0f);
     c.rollMs = std::clamp(c.rollMs, 80, 600);
     c.blockDelayMs = std::clamp(c.blockDelayMs, 0, 500);
+    std::transform(c.hookButton.begin(), c.hookButton.end(), c.hookButton.begin(), [](unsigned char ch) { return char(std::tolower(ch)); });
     std::transform(c.rollButton.begin(), c.rollButton.end(), c.rollButton.begin(), [](unsigned char ch) { return char(std::tolower(ch)); });
     logf("[combat] %s (%s): damage x%.2f/x%.2f, guard x%.2f/x%.2f, deflect %d ms, run x%.2f, jump x%.2f",
          c.enabled ? "on" : "off", path.string().c_str(), c.damageDealt, c.damageTaken, c.guardDamageToEnemies,
@@ -479,6 +487,65 @@ void adjustCamera(float* eye, float* target) {
     target[1] += c.cameraHeight;
 }
 
+uint16_t hookButtonBit(const std::string& name) {
+    if (name == "back") return 0x0020;
+    if (name == "ls") return 0x0040;
+    if (name == "dpad_up") return 0x0001;
+    if (name == "dpad_down") return 0x0002;
+    if (name == "dpad_left") return 0x0004;
+    if (name == "dpad_right") return 0x0008;
+    return 0;
+}
+
+// Measured in a play log: while the aim view looks at a hookable spot, the vector at player+4416
+// carries that point with w above 1 (6-9, easing in) and equals the one at +5200; otherwise it
+// sits at the player's feet with w = 1.0. The player's state is +0x1220: 34 = hook thrown, 35 = zipping.
+bool hookPointValid() {
+    const uint32_t p = player();
+    return p && loadFloat(p + 4416 + 12) > 1.5f;
+}
+uint32_t playerState() {
+    const uint32_t p = player();
+    return p ? load32(p + 0x1220) : 0;
+}
+
+// The one-button hook: R3 (aim view) -> wait for a valid point -> LB -> R3 (leave). Timeline in ms from the press.
+void hookMacro(TzPad* pad, const Config& c) {
+    static int phase = 0;  // 0 idle, 1 aiming, 2 firing, 3 waiting for the throw, 4 leaving
+    static int64_t t0 = 0, tPhase = 0;
+    static bool prev = false;
+    const uint16_t bit = hookButtonBit(c.hookButton);
+    if (!bit) return;
+    const bool down = (pad->buttons & bit) != 0;
+    const int64_t now = nowMs();
+    if (down) pad->buttons &= ~bit;
+    if (down && !prev && phase == 0 && player()) {
+        phase = 1;
+        t0 = tPhase = now;
+    }
+    prev = down;
+    switch (phase) {
+    case 1:  // aim view: R3 for 90 ms, then wait for a valid point
+        if (now - t0 < 90) pad->buttons |= 0x0080;
+        else if (now - t0 >= 200 && hookPointValid()) { phase = 2; tPhase = now; }
+        else if (now - t0 > 700) { phase = 4; tPhase = now; }
+        break;
+    case 2:  // fire: LB for 110 ms
+        pad->buttons |= 0x0100;
+        if (now - tPhase >= 110) { phase = 3; tPhase = now; }
+        break;
+    case 3: {  // the throw starts (state 34/35) or 600 ms pass, then leave the aim view
+        const uint32_t state = playerState();
+        if (state == 34 || state == 35 || now - tPhase > 600) { phase = 4; tPhase = now; }
+        break;
+    }
+    case 4:  // leave: R3 for 90 ms
+        pad->buttons |= 0x0080;
+        if (now - tPhase >= 90) phase = 0;
+        break;
+    }
+}
+
 uint16_t rollButtonBit(const std::string& name) {
     if (name == "y") return 0x8000;
     if (name == "back") return 0x0020;
@@ -510,6 +577,8 @@ void filterPad(TzPad* pad) {
             }
         }
     }
+
+    hookMacro(pad, c);
 
     // Block on LT alone.
     static int64_t ltDownAt = 0;
