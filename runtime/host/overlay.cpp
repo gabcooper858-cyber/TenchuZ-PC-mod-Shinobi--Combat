@@ -798,6 +798,18 @@ void drawNotice(const std::string& text) {
     ImGui::End();
 }
 
+// Grappling hook available: a small ring and diamond above the middle of the screen.
+void drawHookMarker() {
+    const ImGuiIO& io = ImGui::GetIO();
+    const ImVec2 c(io.DisplaySize.x * 0.5f, io.DisplaySize.y * 0.36f);
+    const float r = io.DisplaySize.y * 0.022f;
+    ImDrawList* d = ImGui::GetForegroundDrawList();
+    d->AddCircle(c, r, IM_COL32(0, 0, 0, 170), 32, 4.0f);
+    d->AddCircle(c, r, IM_COL32(255, 255, 255, 235), 32, 2.0f);
+    d->AddQuadFilled(ImVec2(c.x, c.y - r * 0.45f), ImVec2(c.x + r * 0.45f, c.y), ImVec2(c.x, c.y + r * 0.45f),
+                     ImVec2(c.x - r * 0.45f, c.y), IM_COL32(255, 255, 255, 235));
+}
+
 // A text field bound to a std::string (ImGui edits a fixed buffer).
 bool inputText(const char* label, std::string& value, size_t capacity, ImGuiInputTextFlags flags = 0) {
     std::vector<char> buffer(capacity + 1, 0);
@@ -1609,7 +1621,9 @@ bool filterGamePad(uint16_t& buttons) {
     if ((buttons & (kBack | kStart)) && g_hudHidden) setHudHidden(false);
     return false;
 }
+std::atomic<bool> g_hookMarker{false};
 bool hudHidden() { return g_hudHidden; }
+void setHookMarker(bool available) { g_hookMarker.store(available, std::memory_order_relaxed); }
 void setHudHidden(bool hidden) {
     if (g_hudHidden.exchange(hidden) != hidden) g_hudNoteAt = int64_t(GetTickCount64());
 }
@@ -1712,7 +1726,8 @@ void render(ID3D11RenderTargetView* target, float fps) {
         noticeText = g_hudHidden ? "HUD hidden (F9 or Start shows it)" : "HUD shown";
         notice = true;
     }
-    if (!g_open && !showFps && !notice) return;
+    const bool marker = !g_open && !g_hudHidden && g_hookMarker.load(std::memory_order_relaxed);
+    if (!g_open && !showFps && !notice && !marker) return;
     std::lock_guard lock(g_mutex);
     ImGui_ImplDX11_NewFrame();
 #ifdef _WIN32
@@ -1729,6 +1744,7 @@ void render(ID3D11RenderTargetView* target, float fps) {
     ImGui::NewFrame();
     if (showFps) drawFps(fps);
     if (notice) drawNotice(noticeText);
+    if (marker) drawHookMarker();
     if (g_open) drawMenu();
     ImGui::Render();
     g_context->OMSetRenderTargets(1, &target, nullptr);

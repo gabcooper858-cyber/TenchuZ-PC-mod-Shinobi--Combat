@@ -141,6 +141,11 @@ double grappleRayLength(double original) {
         if (p.grappleRayLength) length = p.grappleRayLength(length);
     return length;
 }
+bool hookAssist() {
+    for (const auto& p : all())
+        if (p.hookAssist && p.hookAssist()) return true;
+    return false;
+}
 void adjustCamera(float* eye, float* target) {
     for (const auto& p : all())
         if (p.adjustCamera) p.adjustCamera(eye, target);

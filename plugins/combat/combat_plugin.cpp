@@ -63,10 +63,11 @@ struct Config {
     // Posture (your own gauge) recovers while you keep moving
     float playerPostureRegen = 14.0f;   // gauge per second while not blocking (0 = game's own only)
     // Movement
-    float runSpeed = 1.25f;
-    float jumpHeight = 1.15f;
+    float runSpeed = 1.3f;
+    float jumpHeight = 1.2f;
+    float airControl = 0.6f;     // steering in the air (jump, fall): 0 = off, 1 = about 200 units/s of drift
     float gravity = 1.0f;
-    float landingStaggerHeight = 900.0f;  // the game's own is 600
+    float landingStaggerHeight = 1400.0f;  // the game's own is 600
     // Grappling hook
     float grappleSpeed = 1.6f;   // pull speed
     float grappleRange = 1.5f;   // reach (aiming ray and hit distance)
@@ -76,7 +77,9 @@ struct Config {
     bool blockOnLt = true;       // LT alone blocks (the game wants LT + X)
     std::string rollButton = "y";  // one button for the roll (the game wants RB + A): y, back, ls, rs, none
     int rollMs = 170;
-    std::string hookButton = "none";  // one-button hook: enters the aim view, fires if a point is valid, leaves
+    std::string hookButton = "r3";  // one-button hook: enters the aim view, fires if a point is valid, leaves
+    bool hookAssist = true;      // the game looks for a wall/ledge in a fan of directions (no need to look up) + on-screen marker
+    bool hideAimView = true;     // during the one-button hook the camera stays in third person (no first-person flash)
     bool disableR3 = false;      // swallow R3 (the first-person view; it also blocks aiming the hook)
     // Over-the-shoulder camera
     float shoulderOffset = 45.0f;   // units to the right (negative = left shoulder), 0 = off
@@ -123,11 +126,14 @@ posture_on_hit_player = 0.2
 player_posture_regen = 14
 
 ; --- Movement ------------------------------------------------------------------
-run_speed = 1.25
-jump_height = 1.15
+run_speed = 1.3
+jump_height = 1.2
+; Steering in the air (jump, fall): the left stick, relative to the camera, drifts you sideways
+; while airborne. 0 = off, 1 = about 200 units/s. Not used while hooking.
+air_control = 0.6
 gravity = 1.0
 ; Falls shorter than this land without a stagger (game units, the game's own: 600).
-landing_stagger_height = 900
+landing_stagger_height = 1400
 
 ; --- Grappling hook --------------------------------------------------------------
 ; How fast the hook pulls you and how far it reaches (1.0 = the game's own: 1100 units).
@@ -159,11 +165,18 @@ roll_ms = 170
 ; Swallow R3, the button that opens the first-person view. It is also how the hook is aimed, so
 ; the grappling hook stops working while this is true.
 disable_r3 = false
-; One-button hook (experimental): the button taps R3 (aim view), waits for the game to find a
-; hookable point (wall or ledge under the view), taps LB to fire and leaves the aim view. If
-; nothing is hookable within about 0.7 s it leaves again. Turn the camera toward the wall first.
-; Values: none, back, ls, dpad_up, dpad_down, dpad_left, dpad_right (the button's own job is lost).
-hook_button = none
+; Sekiro-style grappling hook: one button throws it. The button taps R3 (aim view), waits for the
+; game to find a hookable point (wall or ledge), taps LB to fire and leaves the aim view. If
+; nothing is hookable within about 0.7 s it leaves again. Default r3: pressing R3 throws the hook
+; (the first-person view is gone). Others: none (the game's own R3 + LB), back, ls, dpad_up,
+; dpad_down, dpad_left, dpad_right (that button's own job is lost).
+hook_button = r3
+; Hook assist: the game checks a fan of directions in front of the camera (raised up to 60 degrees,
+; turned up to 28 degrees each way) for a wall or ledge it can hook, so you do not need to look
+; up. A ring appears on screen while a hook point is available.
+hook_assist = true
+; Keep the third-person camera while the hook is being thrown (no flash of first person).
+hide_aim_view = true
 )";
 
 float parseFloat(const std::string& v, float fallback) {
@@ -212,6 +225,7 @@ void load() {
         else if (key == "player_posture_regen") c.playerPostureRegen = parseFloat(value, c.playerPostureRegen);
         else if (key == "run_speed") c.runSpeed = parseFloat(value, c.runSpeed);
         else if (key == "jump_height") c.jumpHeight = parseFloat(value, c.jumpHeight);
+        else if (key == "air_control") c.airControl = parseFloat(value, c.airControl);
         else if (key == "gravity") c.gravity = parseFloat(value, c.gravity);
         else if (key == "landing_stagger_height") c.landingStaggerHeight = parseFloat(value, c.landingStaggerHeight);
         else if (key == "grapple_speed") c.grappleSpeed = parseFloat(value, c.grappleSpeed);
@@ -225,6 +239,8 @@ void load() {
         else if (key == "roll_button") c.rollButton = value;
         else if (key == "roll_ms") c.rollMs = int(parseFloat(value, float(c.rollMs)));
         else if (key == "hook_button") c.hookButton = value;
+        else if (key == "hook_assist") c.hookAssist = parseBool(value, c.hookAssist);
+        else if (key == "hide_aim_view") c.hideAimView = parseBool(value, c.hideAimView);
         else if (key == "disable_r3") c.disableR3 = parseBool(value, c.disableR3);
     }
     c.damageDealt = std::clamp(c.damageDealt, 0.0f, 20.0f);
@@ -234,6 +250,7 @@ void load() {
     c.deflectWindowMs = std::clamp(c.deflectWindowMs, 0, 1000);
     c.runSpeed = std::clamp(c.runSpeed, 0.25f, 4.0f);
     c.jumpHeight = std::clamp(c.jumpHeight, 0.25f, 4.0f);
+    c.airControl = std::clamp(c.airControl, 0.0f, 3.0f);
     c.gravity = std::clamp(c.gravity, 0.25f, 4.0f);
     c.grappleSpeed = std::clamp(c.grappleSpeed, 0.25f, 6.0f);
     c.grappleRange = std::clamp(c.grappleRange, 0.5f, 4.0f);
@@ -375,6 +392,53 @@ void noteInput(uint8_t leftTrigger) {
     else if (!down) g_guardHeld = false;
 }
 
+// ---- Air control ----------------------------------------------------------------------------
+// The game gives no steering once you leave the ground. While airborne (jump 11/12, fall 15) the left
+// stick, relative to the camera, moves the player sideways by writing its position (+0x70 and its
+// mirror +0xD80). Which way the stick's X goes in world space is not known up front, so it is learnt
+// from the first runs on the ground: the mapping whose prediction matches how the player actually moved wins.
+float g_stickX = 0.0f, g_stickY = 0.0f;   // left stick, -1..1 (up = +Y), as the game sees it
+float g_camForward[2] = {0.0f, 1.0f};     // camera forward on the ground plane
+double g_mapScore = 0.0;                  // > 0: right = (fz, -fx); < 0: right = (-fz, fx)
+float g_lastPos[2] = {0.0f, 0.0f};
+bool g_lastPosValid = false;
+int64_t g_lastPosMs = 0;
+
+void steer(uint32_t p, const Config& c, double dt) {
+    const uint32_t state = load32(p + 0x1220);
+    const float pos[2] = {loadFloat(p + 0x70), loadFloat(p + 0x78)};
+    const int64_t now = nowMs();
+    const float mag = std::sqrt(g_stickX * g_stickX + g_stickY * g_stickY);
+    const float fx = g_camForward[0], fz = g_camForward[1];
+    const float rx = fz, rz = -fx;  // candidate A: right = up x forward
+    if (state <= 10 && mag > 0.7f && g_lastPosValid && now - g_lastPosMs > 0 && now - g_lastPosMs < 100) {
+        // on the ground, running: compare the real move with both candidate mappings
+        const float mx = pos[0] - g_lastPos[0], mz = pos[1] - g_lastPos[1];
+        const float ax = fx * g_stickY + rx * g_stickX, az = fz * g_stickY + rz * g_stickX;
+        const float bx = fx * g_stickY - rx * g_stickX, bz = fz * g_stickY - rz * g_stickX;
+        g_mapScore = std::clamp(g_mapScore * 0.995 + double(mx * ax + mz * az) - double(mx * bx + mz * bz), -50000.0, 50000.0);
+    }
+    g_lastPos[0] = pos[0];
+    g_lastPos[1] = pos[1];
+    g_lastPosValid = true;
+    g_lastPosMs = now;
+
+    const bool airborne = state == 11 || state == 12 || state == 15;
+    if (!airborne || c.airControl <= 0.0f || mag < 0.25f || dt <= 0.0) return;
+    const float sign = g_mapScore >= 0.0 ? 1.0f : -1.0f;
+    float dx = fx * g_stickY + sign * rx * g_stickX;
+    float dz = fz * g_stickY + sign * rz * g_stickX;
+    const float n = std::sqrt(dx * dx + dz * dz);
+    if (n < 0.01f) return;
+    const float amount = std::min(1.0f, mag) * 200.0f * c.airControl * float(dt);
+    dx = dx / n * amount;
+    dz = dz / n * amount;
+    storeFloat(p + 0x70, pos[0] + dx);
+    storeFloat(p + 0x78, pos[1] + dz);
+    storeFloat(p + 0xD80, loadFloat(p + 0xD80) + dx);
+    storeFloat(p + 0xD88, loadFloat(p + 0xD88) + dz);
+}
+
 void applyFrame() {
     const Config& c = config();
     if (!c.enabled) return;
@@ -390,6 +454,7 @@ void applyFrame() {
 
     const uint32_t p = player();
     if (!p) return;
+    steer(p, c, dt);
     float gauge = loadFloat(p + kGauge);
     g_playerGaugeBefore = gauge;
     // Posture recovers while you are not holding guard (the game's own recovery stays).
@@ -463,14 +528,37 @@ float distance3(const float* a, const float* b) {
 // Over-the-shoulder camera: only for the gameplay follow camera (target near the player, eye
 // well back), so first-person views and cutscene cameras pass through untouched. World is y-up,
 // left-handed (Direct3D): right = up x forward.
+int g_hookPhase = 0;              // the one-button hook's phase (0 idle), set by hookMacro
+float g_thirdPerson[8];           // the last third-person camera handed out (eye, target)
+bool g_haveThirdPerson = false;
+
 void adjustCamera(float* eye, float* target) {
     const Config& c = config();
-    if (!c.enabled || (c.shoulderOffset == 0.0f && c.cameraDistance == 1.0f && c.cameraHeight == 0.0f)) return;
+    if (c.enabled && c.hideAimView && g_hookPhase != 0 && g_haveThirdPerson) {  // the aim view is hidden
+        for (int i = 0; i < 4; ++i) { eye[i] = g_thirdPerson[i]; target[i] = g_thirdPerson[4 + i]; }
+        return;
+    }
+    struct Remember {  // saves the camera on the way out when it is a normal follow camera
+        float* e; float* t; bool ok = false;
+        ~Remember() {
+            if (!ok) return;
+            for (int i = 0; i < 4; ++i) { g_thirdPerson[i] = e[i]; g_thirdPerson[4 + i] = t[i]; }
+            g_haveThirdPerson = true;
+        }
+    } remember{eye, target};
+    if (!c.enabled) return;
     const uint32_t p = player();
     if (!p) return;
     const float position[3] = {loadFloat(p + 0x70), loadFloat(p + 0x74), loadFloat(p + 0x78)};
     const float away = distance3(eye, target);
     if (!(away > 100.0f) || !(away < 1000.0f) || distance3(target, position) > 300.0f) return;
+    remember.ok = true;  // a follow camera
+    {
+        const float fx = target[0] - eye[0], fz = target[2] - eye[2];
+        const float n = std::sqrt(fx * fx + fz * fz);
+        if (n > 1.0f) { g_camForward[0] = fx / n; g_camForward[1] = fz / n; }
+    }
+    if (c.shoulderOffset == 0.0f && c.cameraDistance == 1.0f && c.cameraHeight == 0.0f) return;
     float forward[3] = {target[0] - eye[0], target[1] - eye[1], target[2] - eye[2]};
     for (float& v : forward) v /= away;
     float right[3] = {forward[2], 0.0f, -forward[0]};  // (0,1,0) x forward
@@ -488,6 +576,7 @@ void adjustCamera(float* eye, float* target) {
 }
 
 uint16_t hookButtonBit(const std::string& name) {
+    if (name == "r3") return 0x0080;
     if (name == "back") return 0x0020;
     if (name == "ls") return 0x0040;
     if (name == "dpad_up") return 0x0001;
@@ -515,7 +604,7 @@ void hookMacro(TzPad* pad, const Config& c) {
     static int64_t t0 = 0, tPhase = 0;
     static bool prev = false;
     const uint16_t bit = hookButtonBit(c.hookButton);
-    if (!bit) return;
+    if (!bit) { g_hookPhase = 0; return; }
     const bool down = (pad->buttons & bit) != 0;
     const int64_t now = nowMs();
     if (down) pad->buttons &= ~bit;
@@ -544,6 +633,7 @@ void hookMacro(TzPad* pad, const Config& c) {
         if (now - tPhase >= 90) phase = 0;
         break;
     }
+    g_hookPhase = phase;
 }
 
 uint16_t rollButtonBit(const std::string& name) {
@@ -555,9 +645,14 @@ uint16_t rollButtonBit(const std::string& name) {
 }
 
 // Input simplifications on the XInput bits the game reads: LB 0x100, RB 0x200, A 0x1000, X 0x4000.
+int hookAssist() { return config().enabled && config().hookAssist ? 1 : 0; }
+
 void filterPad(TzPad* pad) {
     const Config& c = config();
-    if (c.disableR3) pad->buttons &= ~uint16_t(0x0080);
+    g_stickX = std::clamp(pad->leftX / 32767.0f, -1.0f, 1.0f);
+    g_stickY = std::clamp(pad->leftY / 32767.0f, -1.0f, 1.0f);
+    const bool r3Hook = hookButtonBit(c.hookButton) == 0x0080;
+    if (c.disableR3 && !r3Hook) pad->buttons &= ~uint16_t(0x0080);
 
     // Roll on one button: RB, then A a moment later, held for rollMs (the stick keeps choosing the direction).
     static int64_t rollStart = 0;
@@ -636,5 +731,6 @@ TZ_EXPORT int TzPluginInit(const TzPluginApi* api, TzPluginHooks* hooks) {
     hooks->grappleRayLength = &grappleRayLength;
     hooks->adjustCamera = &adjustCamera;
     hooks->filterPad = &filterPad;
+    hooks->hookAssist = &hookAssist;
     return 0;
 }

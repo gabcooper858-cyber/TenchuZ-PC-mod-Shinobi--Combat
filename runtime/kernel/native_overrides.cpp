@@ -187,6 +187,11 @@ struct CameraSteps {
 };
 std::unordered_map<uint32_t, CameraSteps> g_cameraSteps;  // title thread only
 
+void storeFloat(uint32_t address, float value) {
+    uint32_t bits;
+    std::memcpy(&bits, &value, 4);
+    store32(address, bits);
+}
 float loadFloat(uint32_t address) {
     const uint32_t bits = load32(address);
     float value;
@@ -244,6 +249,122 @@ TZ_OVERRIDE(823E1F30) {
     steps.fraction = std::clamp(loadFloat(camera + 348) / 16.0f, 0.0f, 1.0f);
 }
 
+
+// ---- Hook assist (Shinobi Combat plugin, hookAssist) -------------------------------------------
+// The game decides "is there something to hook" in sub_82363860: it takes the camera's look vector from the
+// renderer globals 0x8340BD80 / 0x8340BD50 (eye and target), needs it to point more than 14.5 degrees up,
+// casts a 1400-unit ray and checks the hit (not an attribute 0x44 surface, within reach of bone 24). In third
+// person nobody looks that far up. The assist runs the original verdict on a fan of directions (the camera's own
+// first, then raised pitches and small turns) by rewriting the target global for the call, keeps the first one
+// that works (the verdict stores the hook point in the player), and restores the camera. Outside the aim state
+// it also probes every few frames to drive the on-screen marker.
+namespace {
+float g_shownCamera[8];
+bool g_haveShownCamera = false;
+std::atomic<bool> g_inHookProbe{false};
+
+constexpr uint32_t kCamGlobalA = 0x8340BD80, kCamGlobalB = 0x8340BD50;
+
+void loadVec3(uint32_t address, float out[3]) {
+    for (int i = 0; i < 3; ++i) out[i] = loadFloat(address + i * 4);
+}
+void storeVec3(uint32_t address, const float v[3]) {
+    for (int i = 0; i < 3; ++i) storeFloat(address + i * 4, v[i]);
+}
+
+// Runs the verdict (original) on the fan. Returns the context of the first success, else of the plain call.
+bool hookFan(PPCContext& ctx, uint8_t* base, uint32_t player, PPCFunc* verdict) {
+    float a[3], b[3];
+    loadVec3(kCamGlobalA, a);
+    loadVec3(kCamGlobalB, b);
+    // Which global is the eye: the one nearer the eye the camera copy last stored.
+    uint32_t eyeAddr = kCamGlobalA, targetAddr = kCamGlobalB;
+    if (g_haveShownCamera) {
+        auto d2 = [](const float* p, const float* q) {
+            return (p[0] - q[0]) * (p[0] - q[0]) + (p[1] - q[1]) * (p[1] - q[1]) + (p[2] - q[2]) * (p[2] - q[2]);
+        };
+        const float* e = g_shownCamera;
+        const float* t = g_shownCamera + 4;
+        if (d2(a, e) + d2(b, t) > d2(a, t) + d2(b, e)) std::swap(eyeAddr, targetAddr);
+    }
+    float eye[3], target[3];
+    loadVec3(eyeAddr, eye);
+    loadVec3(targetAddr, target);
+    const float dx = target[0] - eye[0], dy = target[1] - eye[1], dz = target[2] - eye[2];
+    const float horizontal = std::sqrt(dx * dx + dz * dz);
+    const float length = std::sqrt(horizontal * horizontal + dy * dy);
+    if (length < 1.0f) return false;
+    const float yaw0 = std::atan2(dx, dz);
+    const float pitch0 = std::atan2(dy, horizontal);
+    constexpr float kDeg = 3.14159265f / 180.0f;
+    struct Candidate { float yaw, pitch, cost; };
+    std::vector<Candidate> list;
+    const float pitches[] = {pitch0, 20 * kDeg, 32 * kDeg, 45 * kDeg, 60 * kDeg};
+    const float yaws[] = {0, 12 * kDeg, -12 * kDeg, 28 * kDeg, -28 * kDeg};
+    for (float pitch : pitches)
+        for (float yaw : yaws) list.push_back({yaw0 + yaw, pitch, std::fabs(yaw) * 1.0f + std::fabs(pitch - pitch0)});
+    std::stable_sort(list.begin(), list.end(), [](const Candidate& l, const Candidate& r) { return l.cost < r.cost; });
+    bool found = false;
+    for (const Candidate& c : list) {
+        const float cp = std::cos(c.pitch);
+        const float dir[3] = {cp * std::sin(c.yaw), std::sin(c.pitch), cp * std::cos(c.yaw)};
+        const float t[3] = {eye[0] + dir[0] * length, eye[1] + dir[1] * length, eye[2] + dir[2] * length};
+        storeVec3(targetAddr, t);
+        PPCContext trial = ctx;
+        trial.r3.u64 = player;
+        verdict(trial, base);
+        if (int32_t(trial.r3.u32) > 0) {
+            ctx = trial;
+            found = true;
+            break;
+        }
+    }
+    storeVec3(targetAddr, target);
+    return found;
+}
+}  // namespace
+
+TZ_OVERRIDE(82363860) {
+    if (!plugins::hookAssist() || g_inHookProbe.load(std::memory_order_relaxed)) {
+        __imp__sub_82363860(ctx, base);
+        return;
+    }
+    PPCContext fan = ctx;
+    if (hookFan(fan, base, ctx.r3.u32, &__imp__sub_82363860)) {
+        ctx = fan;
+        return;
+    }
+    __imp__sub_82363860(ctx, base);
+}
+
+// Once per frame (from the camera copy): is a hook point available? Drives the on-screen marker.
+void hookAssistProbe(PPCContext& ctx, uint8_t* base) {
+    static uint32_t frame = 0;
+    static bool shown = false;
+    const bool enabled = plugins::hookAssist();
+    if (!enabled) {
+        if (shown) host::overlay::setHookMarker(false);
+        shown = false;
+        return;
+    }
+    if (++frame % 4 != 0) return;
+    const uint32_t player = load32(0x82B58A58);
+    bool available = false;
+    if (player) {
+        const uint32_t state = load32(player + 0x1220);
+        const bool hooking = state >= 32 && state <= 35;  // thrown, zipping, hanging, letting go
+        const bool alive = loadFloat(player + 0x118C) > 0.0f;
+        if (!hooking && alive && state != 36) {  // not while swimming either
+            g_inHookProbe.store(true, std::memory_order_relaxed);
+            PPCContext probe = ctx;
+            available = hookFan(probe, base, player, &__imp__sub_82363860);
+            g_inHookProbe.store(false, std::memory_order_relaxed);
+        }
+    }
+    if (available != shown) host::overlay::setHookMarker(available);
+    shown = available;
+}
+
 TZ_OVERRIDE(823E1328) {
     static const bool off = traceEnabled("nocamlerp");
     if (!off && uint32_t(ctx.lr) == 0x823E0D3C) {  // the per-frame camera copy (r31: the camera)
@@ -256,6 +377,9 @@ TZ_OVERRIDE(823E1328) {
             float shown[8];
             for (int i = 0; i < 8; ++i) shown[i] = steps.previous[i] + (steps.current[i] - steps.previous[i]) * steps.fraction;
             plugins::adjustCamera(shown, shown + 4);  // plugins (Shinobi Combat): shoulder camera
+            std::memcpy(g_shownCamera, shown, sizeof(shown));
+            g_haveShownCamera = true;
+            hookAssistProbe(ctx, base);
             writeCamera(camera, shown);  // the copy stores these after this call
             steps.shown = true;
             setVector(ctx.v1, shown);      // eye

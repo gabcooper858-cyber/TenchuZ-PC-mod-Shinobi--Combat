@@ -61,6 +61,9 @@ typedef struct TzPluginHooks {
     // Player 1's pad at every poll, after the game's remapping and before the game reads it: change
     // the fields to remap, latch or suppress inputs. (Added after the first release.)
     void (*filterPad)(TzPad* pad);
+    // Nonzero: the runtime helps the grappling hook find a wall or ledge in third person (it scans a fan of
+    // directions in front of the camera and shows a marker when a hook point exists). (Added after the first release.)
+    int (*hookAssist)(void);
 } TzPluginHooks;
 
 #ifdef __cplusplus

@@ -41,3 +41,25 @@ Written without the game disc, so it was only syntax-checked. Things to verify f
 - Dodge / Mikiri counter: the player's state numbers for roll and enemy thrust attacks.
 - Smoother movement: acceleration and turn rate (player state tables), not only top speed.
 - Enemy aggression and combo tables.
+
+## Grappling hook, Sekiro style (v10)
+
+- `hook_button = r3` (default): R3 throws the hook. The first-person view no longer opens by hand; the
+  plugin taps R3, waits for the game to find a point, taps LB and leaves, while `hide_aim_view = true`
+  keeps the third-person camera on screen.
+- `hook_assist = true`: you do not need to look up. The game's own hook test (a ray against walls and
+  ledges, within reach) runs on a fan of directions in front of the camera (raised up to 60 degrees,
+  turned up to 28 degrees each way) and the first one that works is used. A white ring above the middle of
+  the screen shows that a hook point is available.
+- Set `hook_button = none` for the game's original R3 + LB, `hook_assist = false` to switch the fan off.
+- Experimental: the camera direction of the fan and the marker's position are not measured in game yet.
+  Send TenchuZ.log (look for `[plugins]`) and say whether the ring appears next to walls.
+
+## Movement (v11)
+
+- `air_control` (default 0.6): in a jump or fall the left stick, relative to the camera, steers you
+  sideways (about 200 units/s at 1). It learns on the ground which way the stick's X goes in the world,
+  so the first seconds of running calibrate it. It moves the character without collision checks: keep it
+  low near edges, or set it to 0.
+- New defaults: `run_speed = 1.3`, `jump_height = 1.2`, `landing_stagger_height = 1400` (hard landings
+  rarely stagger you). An existing `combat.ini` keeps its old values: delete it to get the new ones.

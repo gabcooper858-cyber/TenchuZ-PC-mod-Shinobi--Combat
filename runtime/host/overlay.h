@@ -43,6 +43,9 @@ bool filterGamePad(uint16_t& buttons);
 bool hudHidden();
 void setHudHidden(bool hidden);
 
+// Grappling hook marker (Shinobi Combat's hook assist): drawn while true and the HUD is shown.
+void setHookMarker(bool available);
+
 // Window messages the menu posts to the window thread.
 constexpr UINT kMessageMenu = WM_APP + 2;        // menu opened or closed
 constexpr UINT kMessageFullscreen = WM_APP + 3;  // wParam: fullscreen on/off

@@ -16,5 +16,6 @@ double landingStaggerHeight(double original);
 double grappleRayLength(double original);
 void adjustCamera(float* eye, float* target);
 void filterPad(TzPad& pad);
+bool hookAssist();
 
 }  // namespace tz::plugins
