@@ -299,32 +299,48 @@ bool hookFan(PPCContext& ctx, uint8_t* base, uint32_t player, PPCFunc* verdict, 
     const float yaw0 = std::atan2(dx, dz);
     const float pitch0 = std::atan2(dy, horizontal);
     constexpr float kDeg = 3.14159265f / 180.0f;
-    struct Candidate { float yaw, pitch, cost; };
-    std::vector<Candidate> list;
-    const float pitches[] = {pitch0, 20 * kDeg, 32 * kDeg, 45 * kDeg, 60 * kDeg};
-    const float yaws[] = {0, 12 * kDeg, -12 * kDeg, 28 * kDeg, -28 * kDeg};
-    for (float pitch : pitches)
-        for (float yaw : yaws) list.push_back({yaw0 + yaw, pitch, std::fabs(yaw) * 1.0f + std::fabs(pitch - pitch0)});
-    std::stable_sort(list.begin(), list.end(), [](const Candidate& l, const Candidate& r) { return l.cost < r.cost; });
+    // Only what the player can see: inside the camera's field of view (vertical 48 degrees, horizontal from the
+    // picture's shape), a little inside its edges. The columns are tried from the middle of the screen outwards; in
+    // the first column that has a hookable point the HIGHEST one wins (the top of the wall, the ledge), so the hook
+    // goes to the edge and not to the middle of the wall. The game's own test needs the view more than 14.5 degrees up.
+    const float tanV = std::tan(24.0f * kDeg);
+    const float tanH = tanV * (16.0f / 9.0f) * std::max(0.5f, host::wideFactor());
+    const float halfYaw = std::atan(tanH) * 0.85f;
+    const float lowPitch = std::max(pitch0 - 24.0f * kDeg * 0.9f, 15.2f * kDeg);
+    const float highPitch = std::min(pitch0 + 24.0f * kDeg * 0.9f, 75.0f * kDeg);
+    if (highPitch < lowPitch) return false;
+    const float yawSteps[] = {0, 6, -6, 12, -12, 18, -18, 24, -24, 30, -30, 36, -36};
     bool found = false;
-    for (const Candidate& c : list) {
-        const float cp = std::cos(c.pitch);
-        const float dir[3] = {cp * std::sin(c.yaw), std::sin(c.pitch), cp * std::cos(c.yaw)};
-        const float t[3] = {eye[0] + dir[0] * length, eye[1] + dir[1] * length, eye[2] + dir[2] * length};
-        storeVec3(targetAddr, t);
-        PPCContext trial = ctx;
-        trial.r3.u64 = player;
-        verdict(trial, base);
-        if (int32_t(trial.r3.u32) > 0) {
-            ctx = trial;
-            found = true;
-            if (remember) {
-                std::memcpy(g_hookAimDir, dir, sizeof(dir));
-                g_hookAimAtMs = int64_t(std::chrono::duration_cast<std::chrono::milliseconds>(
-                    std::chrono::steady_clock::now().time_since_epoch()).count());
+    float bestYaw = 0, bestPitch = 0;
+    for (float stepDeg : yawSteps) {
+        const float yawOff = stepDeg * kDeg;
+        if (std::fabs(yawOff) > halfYaw) continue;
+        const float yaw = yaw0 + yawOff;
+        for (float pitch = highPitch; pitch >= lowPitch; pitch -= 2.0f * kDeg) {
+            const float cp = std::cos(pitch);
+            const float dir[3] = {cp * std::sin(yaw), std::sin(pitch), cp * std::cos(yaw)};
+            const float t[3] = {eye[0] + dir[0] * length, eye[1] + dir[1] * length, eye[2] + dir[2] * length};
+            storeVec3(targetAddr, t);
+            PPCContext trial = ctx;
+            trial.r3.u64 = player;
+            verdict(trial, base);
+            if (int32_t(trial.r3.u32) > 0) {
+                found = true;
+                bestYaw = yaw;
+                bestPitch = pitch;
+                ctx = trial;  // the scan goes down from the top, so this is the highest hookable point of the column
+                break;
             }
-            break;
         }
+        if (found) break;
+    }
+    if (found && remember) {
+        const float cp = std::cos(bestPitch);
+        g_hookAimDir[0] = cp * std::sin(bestYaw);
+        g_hookAimDir[1] = std::sin(bestPitch);
+        g_hookAimDir[2] = cp * std::cos(bestYaw);
+        g_hookAimAtMs = int64_t(std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::steady_clock::now().time_since_epoch()).count());
     }
     storeVec3(targetAddr, target);
     return found;
@@ -403,6 +419,7 @@ void hookAssistProbe(PPCContext& ctx, uint8_t* base) {
     if (shown) {
         float tx = 0, ty = 0;
         const bool has = projectHookPoint(point, tx, ty);
+        const bool onScreen = has && std::fabs(tx) < 0.4452869f * 1.7778f * std::max(0.5f, host::wideFactor()) && std::fabs(ty) < 0.4452869f;
         static const bool trace = traceEnabled("hook");
         static int traceFrames = 0;
         if (trace && ++traceFrames % 30 == 0) {
@@ -412,7 +429,7 @@ void hookAssistProbe(PPCContext& ctx, uint8_t* base) {
                  g_shownCamera[2], g_shownCamera[4], g_shownCamera[5], g_shownCamera[6], pl ? loadFloat(pl + 0x70) : 0.0f,
                  pl ? loadFloat(pl + 0x74) : 0.0f, pl ? loadFloat(pl + 0x78) : 0.0f, plugins::rightSign(), has ? "yes" : "no", tx, ty);
         }
-        host::overlay::setHookMarker(true, has, tx, ty);
+        host::overlay::setHookMarker(!has || onScreen, has, tx, ty);  // not drawn while the point is out of view
     } else if (changed) {
         host::overlay::setHookMarker(false);
     }

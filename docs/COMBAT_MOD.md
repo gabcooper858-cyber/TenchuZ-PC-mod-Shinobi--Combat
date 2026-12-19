@@ -96,3 +96,19 @@ Written without the game disc, so it was only syntax-checked. Things to verify f
   one-button hook is being thrown.
 - `TENCHU_TRACE=hook` logs, twice a second while a hook point exists, the point, the camera, the player and where
   the ring is drawn. Send that part of the log if the ring is off the point.
+
+## Hook aim by field of view (v16)
+
+- The hook search only looks at what the camera shows: inside its field of view (48 degrees vertical, the horizontal
+  one from the picture's shape), from the middle of the screen outwards. In the first column with a hookable point the
+  HIGHEST point wins, so the hook goes to the top of the wall or the ledge, not the middle of the wall.
+- The ring is drawn only while the point is on the screen: look at the ledge and it appears; a wall you do not see
+  gives nothing.
+
+## Posture and air hook (v17)
+
+- The enemy posture bar also follows the drop of each enemy's own guard gauge (a block), so it fills even if the
+  guard-break hook does not report the block; every reported block gives at least 10.
+- `hook_in_air = true` (experimental): while jumping or falling, the one-button hook writes the current state into
+  player+0x12C4 (the "state that can aim" the game keeps) and logs `[hook-air]` lines with the aim flags. If the hook
+  still does not start in the air, send those lines.

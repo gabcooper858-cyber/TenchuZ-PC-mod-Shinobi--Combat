@@ -87,6 +87,7 @@ struct Config {
     int rollMs = 170;
     std::string hookButton = "lb2";  // one-button hook: enters the aim view, fires if a point is valid, leaves
     bool crouchToggle = true;    // L3 toggles a fixed crouch (RB held for you) until pressed again
+    bool hookInAir = true;       // experimental: lets the hook be aimed while jumping or falling
     bool hookAssist = true;      // the game looks for a wall/ledge in a fan of directions (no need to look up) + on-screen marker
     bool hideAimView = true;     // during the one-button hook the camera stays in third person (no first-person flash)
     bool disableR3 = false;      // swallow R3 (the first-person view; it also blocks aiming the hook)
@@ -202,6 +203,8 @@ crouch_toggle = true
 ; turned up to 28 degrees each way) for a wall or ledge it can hook, so you do not need to look
 ; up. A ring appears on screen while a hook point is available.
 hook_assist = true
+; Experimental: aim the hook while jumping or falling (the log shows [hook-air] lines to tune it).
+hook_in_air = true
 ; Keep the third-person camera while the hook is being thrown (no flash of first person).
 hide_aim_view = true
 )";
@@ -274,6 +277,7 @@ void load() {
         else if (key == "roll_ms") c.rollMs = int(parseFloat(value, float(c.rollMs)));
         else if (key == "hook_button") c.hookButton = value;
         else if (key == "crouch_toggle") c.crouchToggle = parseBool(value, c.crouchToggle);
+        else if (key == "hook_in_air") c.hookInAir = parseBool(value, c.hookInAir);
         else if (key == "hook_assist") c.hookAssist = parseBool(value, c.hookAssist);
         else if (key == "hide_aim_view") c.hideAimView = parseBool(value, c.hideAimView);
         else if (key == "disable_r3") c.disableR3 = parseBool(value, c.disableR3);
@@ -339,6 +343,8 @@ std::atomic<bool> g_guardHeld{false};
 // The gauge before this frame's hits: the mid-asm hook sees only the value after the hit.
 std::atomic<float> g_playerGaugeBefore{100.0f};
 std::atomic<int64_t> g_lastDeflectAt{0};
+std::atomic<int64_t> g_selfGaugeDropAt{0};
+std::atomic<int64_t> g_blockHookAt{0};
 std::atomic<uint32_t> g_lastEnemy{0};
 std::atomic<int64_t> g_lastEnemyAt{0};
 struct EnemyPosture { float value = 0; int64_t changedAt = 0; };
@@ -539,6 +545,25 @@ void applyFrame() {
             else ++it;
         }
     }
+    {   // The game's own guard gauge of every enemy: a drop is a block (or a hit). It feeds the posture bar even
+        // when the guard-break hook does not report it.
+        static std::map<uint32_t, float> lastGauge;
+        const uint32_t pl = load32(0x82B58A58);
+        const uint32_t count = std::min<uint32_t>(load32(0x82B58E6C), 64);
+        for (uint32_t i = 0; i < count; ++i) {
+            const uint32_t e = load32(0x82B57930 + 4 * i);
+            if (!e || e == pl) continue;
+            const float gauge = loadFloat(e + kGauge);
+            auto [it, fresh] = lastGauge.try_emplace(e, gauge);
+            if (!fresh) {
+                if (it->second - gauge > 0.5f && g_lastDeflectAt.load() + 50 < now && g_selfGaugeDropAt.load() + 50 < now && g_blockHookAt.load() + 120 < now) {
+                    noteEnemy(e);
+                    addPosture(e, (it->second - gauge) * c.guardDamageToEnemies, c);
+                }
+                it->second = gauge;
+            }
+        }
+    }
     scalePatches(g_jumpRows, 4, c.jumpHeight, cheatOn("jump"));
     scalePatches(g_gravityWord, 1, c.gravity, cheatOn("gravity"));
     scalePatches(g_zipSpeed, 1, c.grappleSpeed, cheatOn("zip"));
@@ -565,6 +590,7 @@ void dropPosture(uint32_t character, double amount) {
     const float gauge = loadFloat(character + kGauge);
     if (!(gauge > 1.0f)) return;
     storeFloat(character + kGauge, float(std::max(1.0, double(gauge) - amount)));
+    g_selfGaugeDropAt = nowMs();
 }
 
 void adjustDamage(uint32_t target, uint32_t attacker, double* damagePtr) {
@@ -622,7 +648,8 @@ double adjustGuardGauge(uint32_t character, double gauge) {
     } else {
         spent *= c.guardDamageToEnemies;
         noteEnemy(character);
-        addPosture(character, float(spent), c);
+        g_blockHookAt = nowMs();
+        addPosture(character, std::max(float(spent), 10.0f), c);  // a block always costs the enemy some posture
     }
     const double result = before - spent;
     TZ_TRACE("combat", "[combat] blocked hit on %08X (%s): gauge %.1f -> %.1f", character, isPlayer ? "player" : "enemy",
@@ -747,6 +774,20 @@ void hookMacro(TzPad* pad, const Config& c) {
         t0 = tPhase = now;
     }
     prev = down;
+    if (phase >= 1 && phase <= 3 && !g_hookHideView && c.hookInAir) {
+        // In the air the game does not register the state as one that can aim. The state that may aim is kept in
+        // player+0x12C4 (the game fills it from its action states); it is set here to the current state.
+        const uint32_t pl = player();
+        if (pl) {
+            store32(pl + 0x12c4, load32(pl + 0x1220));
+            static int64_t lastLog = 0;
+            if (now - lastLog > 150) {
+                lastLog = now;
+                logf("[hook-air] phase %d state %u aimflag %u aimkind %u gate %u", phase, load32(pl + 0x1220),
+                     load32(pl + 0x112c), load32(pl + 0x1128), load32(pl + 0x12cc));
+            }
+        }
+    }
     switch (phase) {
     case 1:  // aim view: R3 for 90 ms, then wait for a valid point
         if (now - t0 < 90) pad->buttons |= 0x0080;
