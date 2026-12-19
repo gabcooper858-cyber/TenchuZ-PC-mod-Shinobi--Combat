@@ -85,3 +85,14 @@ Written without the game disc, so it was only syntax-checked. Things to verify f
   both sides to the middle and turn red near breaking. The fill is the game's guard gauge, lost.
 - `wall_button = y`: Y does the wall hug (the game: click LS). `roll_button` is now `none`; roll with RB + A,
   or crouch with L3 and press A.
+
+## Posture and hook fixes (v15)
+
+- Enemy posture is now tracked by the plugin itself (the game's gauge regenerated or was ignored): it grows when you
+  deflect (`deflect_posture_damage`, the nearest enemy), when an enemy blocks your hit, and when you hit it
+  (`posture_on_hit_enemies` 0.8). It recovers after 2.5 s (`enemy_posture_regen`). At 100 the enemy loses
+  `posture_break_damage` (30%) of its life and starts again. The enemy bar shows this value.
+- First-person aim with the hook no longer locks the camera: the view follows the found point only while a
+  one-button hook is being thrown.
+- `TENCHU_TRACE=hook` logs, twice a second while a hook point exists, the point, the camera, the player and where
+  the ring is drawn. Send that part of the log if the ring is off the point.

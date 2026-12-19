@@ -21,6 +21,7 @@
 #include <filesystem>
 #include <fstream>
 #include <map>
+#include <mutex>
 #include <string>
 
 #ifdef _WIN32
@@ -55,6 +56,9 @@ struct Config {
     float guardDamageToPlayer = 1.0f;   // ... and yours
     // Deflect: guard pressed just before the hit
     int deflectWindowMs = 280;          // 0 = off
+    float deflectPostureDamage = 28.0f;  // posture the nearest enemy gains when you deflect (of 100)
+    float postureBreakDamage = 0.3f;     // when an enemy's posture fills: this share of its life is lost
+    float enemyPostureRegen = 12.0f;     // posture an enemy recovers per second after 2.5 s without being pressed
     int deflectChainMs = 700;           // after a deflect, further blocked hits this soon (combos, a second enemy) deflect too
     float wideGuard = 0.4f;             // while guarding, hits that get past the block do this much less damage
     bool postureBar = true;             // posture bars on the screen (yours and your enemy's)
@@ -62,7 +66,7 @@ struct Config {
     float deflectGaugeGain = 12.0f;     // gauge restored by a successful deflect (of 100)
     float deflectPunish = 0.0f;         // guard damage still taken on a deflect, as a share of the hit
     // Posture damage from hits that land (not blocked): share of the damage taken off the gauge
-    float postureOnHitEnemies = 0.35f;
+    float postureOnHitEnemies = 0.8f;
     float postureOnHitPlayer = 0.2f;
     // Posture (your own gauge) recovers while you keep moving
     float playerPostureRegen = 14.0f;   // gauge per second while not blocking (0 = game's own only)
@@ -125,6 +129,11 @@ deflect_chain_ms = 700
 wide_guard = 0.4
 ; Posture bars: yours at the bottom, your enemy's (the last one you fought) at the top.
 posture_bar = true
+; Posture an enemy gains when you deflect, and when it blocks or takes your hits (see posture_on_hit_enemies).
+; When it fills (100) the enemy loses this share of its life (a posture break). It recovers on its own.
+deflect_posture_damage = 28
+posture_break_damage = 0.3
+enemy_posture_regen = 12
 ; Wall hug (the game: click LS, which now toggles the crouch) on one button. Values: y, back, rs, none.
 wall_button = y
 deflect_gauge_gain = 12
@@ -134,7 +143,7 @@ deflect_punish = 0.0
 ; Posture also drops when a hit lands (not only when blocked): this share of the damage
 ; is taken off the target's gauge (0 = off). An empty gauge breaks the guard on the next
 ; blocked hit, so pressure builds up like Sekiro's posture.
-posture_on_hit_enemies = 0.35
+posture_on_hit_enemies = 0.8
 posture_on_hit_player = 0.2
 
 ; Posture points per second you recover while not blocking (of 100).
@@ -237,6 +246,9 @@ void load() {
         else if (key == "guard_damage_to_player") c.guardDamageToPlayer = parseFloat(value, c.guardDamageToPlayer);
         else if (key == "deflect_window_ms") c.deflectWindowMs = int(parseFloat(value, float(c.deflectWindowMs)));
         else if (key == "deflect_chain_ms") c.deflectChainMs = int(parseFloat(value, float(c.deflectChainMs)));
+        else if (key == "deflect_posture_damage") c.deflectPostureDamage = parseFloat(value, c.deflectPostureDamage);
+        else if (key == "posture_break_damage") c.postureBreakDamage = parseFloat(value, c.postureBreakDamage);
+        else if (key == "enemy_posture_regen") c.enemyPostureRegen = parseFloat(value, c.enemyPostureRegen);
         else if (key == "wide_guard") c.wideGuard = parseFloat(value, c.wideGuard);
         else if (key == "posture_bar") c.postureBar = parseBool(value, c.postureBar);
         else if (key == "wall_button") c.wallButton = value;
@@ -329,6 +341,44 @@ std::atomic<float> g_playerGaugeBefore{100.0f};
 std::atomic<int64_t> g_lastDeflectAt{0};
 std::atomic<uint32_t> g_lastEnemy{0};
 std::atomic<int64_t> g_lastEnemyAt{0};
+struct EnemyPosture { float value = 0; int64_t changedAt = 0; };
+std::map<uint32_t, EnemyPosture> g_enemyPosture;
+std::mutex g_postureMutex;
+
+// The nearest living enemy within maxDist of the player (the AI list), or 0.
+uint32_t nearestEnemy(float maxDist) {
+    const uint32_t p = load32(0x82B58A58);
+    if (!p) return 0;
+    const float px = loadFloat(p + 0x70), pz = loadFloat(p + 0x78);
+    uint32_t best = 0;
+    float bestD = maxDist;
+    const uint32_t count = std::min<uint32_t>(load32(0x82B58E6C), 64);
+    for (uint32_t i = 0; i < count; ++i) {
+        const uint32_t e = load32(0x82B57930 + 4 * i);
+        if (!e || e == p || !(loadFloat(e + 0x118C) > 0.0f)) continue;
+        const float dx = loadFloat(e + 0x70) - px, dz = loadFloat(e + 0x78) - pz;
+        const float d = std::sqrt(dx * dx + dz * dz);
+        if (d < bestD) { bestD = d; best = e; }
+    }
+    return best;
+}
+
+// Posture an enemy gains (the bar). At 100 the enemy loses a share of its life and starts again from 0.
+void addPosture(uint32_t enemy, float amount, const Config& c) {
+    if (!enemy || amount <= 0.0f) return;
+    std::lock_guard lock(g_postureMutex);
+    EnemyPosture& e = g_enemyPosture[enemy];
+    e.value += amount;
+    e.changedAt = nowMs();
+    if (e.value >= 100.0f) {
+        e.value = 0.0f;
+        const float life = loadFloat(enemy + 0x118C), maxLife = loadFloat(enemy + 0x1188);
+        if (life > 1.0f && maxLife > 0.0f && c.postureBreakDamage > 0.0f)
+            storeFloat(enemy + 0x118C, std::max(1.0f, life - maxLife * c.postureBreakDamage));
+        logf("[combat] posture break on %08X", enemy);
+    }
+}
+
 void noteEnemy(uint32_t enemy) {
     if (!enemy) return;
     g_lastEnemy = enemy;
@@ -480,6 +530,15 @@ void applyFrame() {
     const double dt = g_lastFrameMs ? std::min<double>(0.1, (now - g_lastFrameMs) / 1000.0) : 0.0;
     g_lastFrameMs = now;
 
+    {   // enemy posture recovers when it is not pressed
+        std::lock_guard lock(g_postureMutex);
+        for (auto it = g_enemyPosture.begin(); it != g_enemyPosture.end();) {
+            EnemyPosture& e = it->second;
+            if (now - e.changedAt > 2500) e.value = std::max(0.0f, e.value - c.enemyPostureRegen * float(dt));
+            if (e.value <= 0.0f && now - e.changedAt > 10000) it = g_enemyPosture.erase(it);
+            else ++it;
+        }
+    }
     scalePatches(g_jumpRows, 4, c.jumpHeight, cheatOn("jump"));
     scalePatches(g_gravityWord, 1, c.gravity, cheatOn("gravity"));
     scalePatches(g_zipSpeed, 1, c.grappleSpeed, cheatOn("zip"));
@@ -529,6 +588,7 @@ void adjustDamage(uint32_t target, uint32_t attacker, double* damagePtr) {
         noteEnemy(target);
         damage *= c.damageDealt;
         dropPosture(target, damage * c.postureOnHitEnemies);
+        addPosture(target, float(damage * c.postureOnHitEnemies), c);
     }
 }
 
@@ -550,6 +610,9 @@ double adjustGuardGauge(uint32_t character, double gauge) {
         const bool deflect = c.deflectWindowMs > 0 && g_guardHeld.load() && (fresh || chained);
         if (deflect) {
             g_lastDeflectAt = nowT;
+            const uint32_t foe = nearestEnemy(450.0f);
+            noteEnemy(foe);
+            addPosture(foe, c.deflectPostureDamage, c);
             spent *= c.deflectPunish;
             const double result = std::min(kGaugeMax, before - spent + c.deflectGaugeGain);
             TZ_TRACE("combat", "[combat] DEFLECT %.1f ms after guard: gauge %.1f -> %.1f", double(nowMs() - down), before, result);
@@ -559,6 +622,7 @@ double adjustGuardGauge(uint32_t character, double gauge) {
     } else {
         spent *= c.guardDamageToEnemies;
         noteEnemy(character);
+        addPosture(character, float(spent), c);
     }
     const double result = before - spent;
     TZ_TRACE("combat", "[combat] blocked hit on %08X (%s): gauge %.1f -> %.1f", character, isPlayer ? "player" : "enemy",
@@ -727,11 +791,13 @@ int postureHud(float* player, float* enemy) {
     }
     const uint32_t e = g_lastEnemy.load();
     if (e && nowMs() - g_lastEnemyAt.load() < 6000 && loadFloat(e + 0x118C) > 0.0f) {
-        *enemy = 1.0f - std::clamp(loadFloat(e + kGauge) / float(kGaugeMax), 0.0f, 1.0f);
+        std::lock_guard lock(g_postureMutex);
+        *enemy = std::clamp(g_enemyPosture[e].value / 100.0f, 0.0f, 1.0f);
         flags |= 2;
     }
     return flags;
 }
+int hookPhaseNow() { return g_hookPhase; }
 int rightSign() {
     if (g_mapScore > 200.0) return 1;
     if (g_mapScore < -200.0) return -1;
@@ -846,6 +912,7 @@ TZ_EXPORT int TzPluginInit(const TzPluginApi* api, TzPluginHooks* hooks) {
     hooks->filterPad = &filterPad;
     hooks->hookAssist = &hookAssist;
     hooks->rightSign = &rightSign;
+    hooks->hookPhase = &hookPhaseNow;
     hooks->postureHud = &postureHud;
     return 0;
 }

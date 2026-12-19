@@ -147,6 +147,11 @@ int postureHud(float* player, float* enemy) {
         if (p.postureHud) flags |= p.postureHud(player, enemy);
     return flags;
 }
+int hookPhase() {
+    for (const auto& p : all())
+        if (p.hookPhase) if (int v = p.hookPhase()) return v;
+    return 0;
+}
 int rightSign() {
     for (const auto& p : all())
         if (p.rightSign) if (int v = p.rightSign()) return v;

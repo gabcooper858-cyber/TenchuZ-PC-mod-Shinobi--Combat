@@ -403,6 +403,15 @@ void hookAssistProbe(PPCContext& ctx, uint8_t* base) {
     if (shown) {
         float tx = 0, ty = 0;
         const bool has = projectHookPoint(point, tx, ty);
+        static const bool trace = traceEnabled("hook");
+        static int traceFrames = 0;
+        if (trace && ++traceFrames % 30 == 0) {
+            const uint32_t pl = load32(0x82B58A58);
+            logf("[hook] point (%.0f, %.0f, %.0f) eye (%.0f, %.0f, %.0f) target (%.0f, %.0f, %.0f) player (%.0f, %.0f, %.0f) "
+                 "side %d -> screen %s tan (%.3f, %.3f)", point[0], point[1], point[2], g_shownCamera[0], g_shownCamera[1],
+                 g_shownCamera[2], g_shownCamera[4], g_shownCamera[5], g_shownCamera[6], pl ? loadFloat(pl + 0x70) : 0.0f,
+                 pl ? loadFloat(pl + 0x74) : 0.0f, pl ? loadFloat(pl + 0x78) : 0.0f, plugins::rightSign(), has ? "yes" : "no", tx, ty);
+        }
         host::overlay::setHookMarker(true, has, tx, ty);
     } else if (changed) {
         host::overlay::setHookMarker(false);
@@ -427,7 +436,9 @@ TZ_OVERRIDE(823E1328) {
                 const uint32_t st = pl ? load32(pl + 0x1220) : 0;
                 const int64_t nowMs = int64_t(std::chrono::duration_cast<std::chrono::milliseconds>(
                     std::chrono::steady_clock::now().time_since_epoch()).count());
-                if (plugins::hookAssist() && (st == 34 || nowMs - g_hookAimAtMs < 900) && g_hookAimAtMs) {
+                const int phase = plugins::hookPhase();  // 2 = the macro is firing, 3 = waiting for the throw
+                // Only while the throw is on its way: steering the camera in a hand-held first-person aim locked it.
+                if (plugins::hookAssist() && g_hookAimAtMs && nowMs - g_hookAimAtMs < 900 && (st == 34 || phase == 2 || phase == 3)) {
                     const float dx = shown[4] - shown[0], dy = shown[5] - shown[1], dz = shown[6] - shown[2];
                     const float len = std::sqrt(dx * dx + dy * dy + dz * dz);
                     if (len > 1.0f)

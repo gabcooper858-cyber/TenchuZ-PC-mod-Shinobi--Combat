@@ -69,6 +69,8 @@ typedef struct TzPluginHooks {
     int (*rightSign)(void);
     // Posture bars for the on-screen display: fills 0..1 (1 = about to break). Returns bit 1 = player bar, bit 2 = enemy bar.
     int (*postureHud)(float* player, float* enemy);
+    // The one-button hook's phase: 0 idle, 1 aiming, 2 firing, 3 waiting for the throw, 4 leaving.
+    int (*hookPhase)(void);
 } TzPluginHooks;
 
 #ifdef __cplusplus
