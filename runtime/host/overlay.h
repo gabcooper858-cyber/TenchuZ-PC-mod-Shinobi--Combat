@@ -44,7 +44,9 @@ bool hudHidden();
 void setHudHidden(bool hidden);
 
 // Grappling hook marker (Shinobi Combat's hook assist): drawn while true and the HUD is shown.
-void setHookMarker(bool available);
+// tanX / tanY: where the hook point is on the screen, as view-space x/z and y/z (the vertical field of view
+// is 48 degrees); hasPosition false puts the ring above the middle of the screen.
+void setHookMarker(bool available, bool hasPosition = false, float tanX = 0, float tanY = 0);
 
 // Window messages the menu posts to the window thread.
 constexpr UINT kMessageMenu = WM_APP + 2;        // menu opened or closed

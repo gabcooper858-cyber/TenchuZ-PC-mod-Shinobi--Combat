@@ -17,5 +17,6 @@ double grappleRayLength(double original);
 void adjustCamera(float* eye, float* target);
 void filterPad(TzPad& pad);
 bool hookAssist();
+int rightSign();
 
 }  // namespace tz::plugins

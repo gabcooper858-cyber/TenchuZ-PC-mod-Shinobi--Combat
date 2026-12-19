@@ -64,6 +64,9 @@ typedef struct TzPluginHooks {
     // Nonzero: the runtime helps the grappling hook find a wall or ledge in third person (it scans a fan of
     // directions in front of the camera and shows a marker when a hook point exists). (Added after the first release.)
     int (*hookAssist)(void);
+    // +1 / -1: which way the camera's right vector points in world space ((fz,0,-fx) or its opposite, learnt by the
+    // plugin from the real movement); 0 = not known yet. Used to place the hook marker on the screen.
+    int (*rightSign)(void);
 } TzPluginHooks;
 
 #ifdef __cplusplus

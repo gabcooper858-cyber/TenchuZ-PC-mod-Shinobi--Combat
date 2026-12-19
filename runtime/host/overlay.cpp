@@ -799,9 +799,19 @@ void drawNotice(const std::string& text) {
 }
 
 // Grappling hook available: a small ring and diamond above the middle of the screen.
+std::atomic<bool> g_hookMarker{false};
+std::atomic<bool> g_hookMarkerHasPos{false};
+std::atomic<float> g_hookTanX{0}, g_hookTanY{0};
 void drawHookMarker() {
     const ImGuiIO& io = ImGui::GetIO();
-    const ImVec2 c(io.DisplaySize.x * 0.5f, io.DisplaySize.y * 0.36f);
+    ImVec2 c(io.DisplaySize.x * 0.5f, io.DisplaySize.y * 0.36f);
+    if (g_hookMarkerHasPos.load(std::memory_order_relaxed)) {
+        const float k = io.DisplaySize.y * 0.5f / 0.4452869f;  // tan(24 degrees)
+        c = ImVec2(io.DisplaySize.x * 0.5f + g_hookTanX.load(std::memory_order_relaxed) * k,
+                   io.DisplaySize.y * 0.5f - g_hookTanY.load(std::memory_order_relaxed) * k);
+        c.x = std::clamp(c.x, io.DisplaySize.x * 0.05f, io.DisplaySize.x * 0.95f);
+        c.y = std::clamp(c.y, io.DisplaySize.y * 0.05f, io.DisplaySize.y * 0.95f);
+    }
     const float r = io.DisplaySize.y * 0.022f;
     ImDrawList* d = ImGui::GetForegroundDrawList();
     d->AddCircle(c, r, IM_COL32(0, 0, 0, 170), 32, 4.0f);
@@ -1621,9 +1631,13 @@ bool filterGamePad(uint16_t& buttons) {
     if ((buttons & (kBack | kStart)) && g_hudHidden) setHudHidden(false);
     return false;
 }
-std::atomic<bool> g_hookMarker{false};
 bool hudHidden() { return g_hudHidden; }
-void setHookMarker(bool available) { g_hookMarker.store(available, std::memory_order_relaxed); }
+void setHookMarker(bool available, bool hasPosition, float tanX, float tanY) {
+    g_hookTanX.store(tanX, std::memory_order_relaxed);
+    g_hookTanY.store(tanY, std::memory_order_relaxed);
+    g_hookMarkerHasPos.store(hasPosition, std::memory_order_relaxed);
+    g_hookMarker.store(available, std::memory_order_relaxed);
+}
 void setHudHidden(bool hidden) {
     if (g_hudHidden.exchange(hidden) != hidden) g_hudNoteAt = int64_t(GetTickCount64());
 }

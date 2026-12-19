@@ -141,6 +141,11 @@ double grappleRayLength(double original) {
         if (p.grappleRayLength) length = p.grappleRayLength(length);
     return length;
 }
+int rightSign() {
+    for (const auto& p : all())
+        if (p.rightSign) if (int v = p.rightSign()) return v;
+    return 0;
+}
 bool hookAssist() {
     for (const auto& p : all())
         if (p.hookAssist && p.hookAssist()) return true;

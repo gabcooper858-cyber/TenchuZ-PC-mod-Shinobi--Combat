@@ -344,32 +344,69 @@ TZ_OVERRIDE(82363860) {
     __imp__sub_82363860(ctx, base);
 }
 
-// Once per frame (from the camera copy): is a hook point available? Drives the on-screen marker.
+// Where the hook point is on the screen, as view-space x/z and y/z. false when the camera's handedness is not
+// known yet (the plugin learns it from the real movement) or the point is behind the camera.
+static bool projectHookPoint(const float* point, float& tx, float& ty) {
+    const int sign = plugins::rightSign();
+    if (sign == 0 || !g_haveShownCamera) return false;
+    const float* eye = g_shownCamera;
+    const float* target = g_shownCamera + 4;
+    float f[3] = {target[0] - eye[0], target[1] - eye[1], target[2] - eye[2]};
+    const float fl = std::sqrt(f[0] * f[0] + f[1] * f[1] + f[2] * f[2]);
+    const float hn = std::sqrt(f[0] * f[0] + f[2] * f[2]);
+    if (fl < 1.0f || hn < 1e-3f) return false;
+    for (float& v : f) v /= fl;
+    const float right[3] = {sign * f[2] * fl / hn, 0.0f, -sign * f[0] * fl / hn};
+    float up[3] = {-f[1] * f[0], 1.0f - f[1] * f[1], -f[1] * f[2]};
+    const float ul = std::sqrt(up[0] * up[0] + up[1] * up[1] + up[2] * up[2]);
+    if (ul < 1e-3f) return false;
+    for (float& v : up) v /= ul;
+    const float v[3] = {point[0] - eye[0], point[1] - eye[1], point[2] - eye[2]};
+    const float dz = v[0] * f[0] + v[1] * f[1] + v[2] * f[2];
+    if (dz < 10.0f) return false;
+    tx = (v[0] * right[0] + v[1] * right[1] + v[2] * right[2]) / dz;
+    ty = (v[0] * up[0] + v[1] * up[1] + v[2] * up[2]) / dz;
+    return true;
+}
+
+// Once per frame (from the camera copy): is a hook point available? Drives the on-screen marker. The search runs every
+// fourth frame; the marker follows the found point on every frame.
 void hookAssistProbe(PPCContext& ctx, uint8_t* base) {
     static uint32_t frame = 0;
     static bool shown = false;
+    static float point[3];
     const bool enabled = plugins::hookAssist();
     if (!enabled) {
         if (shown) host::overlay::setHookMarker(false);
         shown = false;
         return;
     }
-    if (++frame % 4 != 0) return;
-    const uint32_t player = load32(0x82B58A58);
-    bool available = false;
-    if (player) {
-        const uint32_t state = load32(player + 0x1220);
-        const bool hooking = state >= 32 && state <= 35;  // thrown, zipping, hanging, letting go
-        const bool alive = loadFloat(player + 0x118C) > 0.0f;
-        if (!hooking && alive && state != 36) {  // not while swimming either
-            g_inHookProbe.store(true, std::memory_order_relaxed);
-            PPCContext probe = ctx;
-            available = hookFan(probe, base, player, &__imp__sub_82363860, false);
-            g_inHookProbe.store(false, std::memory_order_relaxed);
+    bool changed = false;
+    if (++frame % 4 == 0) {
+        const uint32_t player = load32(0x82B58A58);
+        bool available = false;
+        if (player) {
+            const uint32_t state = load32(player + 0x1220);
+            const bool hooking = state >= 32 && state <= 35;  // thrown, zipping, hanging, letting go
+            const bool alive = loadFloat(player + 0x118C) > 0.0f;
+            if (!hooking && alive && state != 36) {  // not while swimming either
+                g_inHookProbe.store(true, std::memory_order_relaxed);
+                PPCContext probe = ctx;
+                available = hookFan(probe, base, player, &__imp__sub_82363860, false);
+                g_inHookProbe.store(false, std::memory_order_relaxed);
+                if (available) for (int i = 0; i < 3; ++i) point[i] = loadFloat(player + 4416 + 4 * i);
+            }
         }
+        changed = available != shown;
+        shown = available;
     }
-    if (available != shown) host::overlay::setHookMarker(available);
-    shown = available;
+    if (shown) {
+        float tx = 0, ty = 0;
+        const bool has = projectHookPoint(point, tx, ty);
+        host::overlay::setHookMarker(true, has, tx, ty);
+    } else if (changed) {
+        host::overlay::setHookMarker(false);
+    }
 }
 
 TZ_OVERRIDE(823E1328) {

@@ -77,7 +77,8 @@ struct Config {
     bool blockOnLt = true;       // LT alone blocks (the game wants LT + X)
     std::string rollButton = "y";  // one button for the roll (the game wants RB + A): y, back, ls, rs, none
     int rollMs = 170;
-    std::string hookButton = "r3";  // one-button hook: enters the aim view, fires if a point is valid, leaves
+    std::string hookButton = "lb2";  // one-button hook: enters the aim view, fires if a point is valid, leaves
+    bool crouchToggle = true;    // L3 toggles a fixed crouch (RB held for you) until pressed again
     bool hookAssist = true;      // the game looks for a wall/ledge in a fan of directions (no need to look up) + on-screen marker
     bool hideAimView = true;     // during the one-button hook the camera stays in third person (no first-person flash)
     bool disableR3 = false;      // swallow R3 (the first-person view; it also blocks aiming the hook)
@@ -168,9 +169,12 @@ disable_r3 = false
 ; Sekiro-style grappling hook: one button throws it. The button taps R3 (aim view), waits for the
 ; game to find a hookable point (wall or ledge), taps LB to fire and leaves the aim view. If
 ; nothing is hookable within about 0.7 s it leaves again. Default r3: pressing R3 throws the hook
-; (the first-person view is gone). Others: none (the game's own R3 + LB), back, ls, dpad_up,
-; dpad_down, dpad_left, dpad_right (that button's own job is lost).
-hook_button = r3
+; (R3 itself is then free for aiming items in first person). Values: lb2 = double tap on LB (a single
+; LB still uses the item; not while aiming in first person), r3, none (the game's own R3 + LB),
+; back, ls, dpad_up, dpad_down, dpad_left, dpad_right (that button's own job is lost).
+hook_button = lb2
+; L3 toggles a fixed crouch: it holds RB for you until you press L3 again (wall hug on L3 is lost).
+crouch_toggle = true
 ; Hook assist: the game checks a fan of directions in front of the camera (raised up to 60 degrees,
 ; turned up to 28 degrees each way) for a wall or ledge it can hook, so you do not need to look
 ; up. A ring appears on screen while a hook point is available.
@@ -239,6 +243,7 @@ void load() {
         else if (key == "roll_button") c.rollButton = value;
         else if (key == "roll_ms") c.rollMs = int(parseFloat(value, float(c.rollMs)));
         else if (key == "hook_button") c.hookButton = value;
+        else if (key == "crouch_toggle") c.crouchToggle = parseBool(value, c.crouchToggle);
         else if (key == "hook_assist") c.hookAssist = parseBool(value, c.hookAssist);
         else if (key == "hide_aim_view") c.hideAimView = parseBool(value, c.hideAimView);
         else if (key == "disable_r3") c.disableR3 = parseBool(value, c.disableR3);
@@ -532,6 +537,7 @@ int g_hookPhase = 0;              // the one-button hook's phase (0 idle), set b
 bool g_hookHideView = false;      // that hook started on the ground: keep the third-person view
 float g_thirdPerson[8];           // the last third-person camera handed out (eye, target)
 bool g_haveThirdPerson = false;
+bool g_firstPerson = false;       // the camera is not a follow camera (first-person aim)
 
 void adjustCamera(float* eye, float* target) {
     const Config& c = config();
@@ -550,10 +556,12 @@ void adjustCamera(float* eye, float* target) {
     if (!c.enabled) return;
     const uint32_t p = player();
     if (!p) return;
+    g_firstPerson = true;
     const float position[3] = {loadFloat(p + 0x70), loadFloat(p + 0x74), loadFloat(p + 0x78)};
     const float away = distance3(eye, target);
     if (!(away > 100.0f) || !(away < 1000.0f) || distance3(target, position) > 300.0f) return;
     remember.ok = true;  // a follow camera
+    g_firstPerson = false;
     {
         const float fx = target[0] - eye[0], fz = target[2] - eye[2];
         const float n = std::sqrt(fx * fx + fz * fz);
@@ -577,7 +585,7 @@ void adjustCamera(float* eye, float* target) {
 }
 
 uint16_t hookButtonBit(const std::string& name) {
-    if (name == "r3") return 0x0080;
+    if (name == "r3" || name == "lb2") return name == "lb2" ? 0x0100 : 0x0080;
     if (name == "back") return 0x0020;
     if (name == "ls") return 0x0040;
     if (name == "dpad_up") return 0x0001;
@@ -606,9 +614,26 @@ void hookMacro(TzPad* pad, const Config& c) {
     static bool prev = false;
     const uint16_t bit = hookButtonBit(c.hookButton);
     if (!bit) { g_hookPhase = 0; return; }
-    const bool down = (pad->buttons & bit) != 0;
     const int64_t now = nowMs();
-    if (down) pad->buttons &= ~bit;
+    bool down;
+    if (c.hookButton == "lb2") {
+        // Double tap on LB: the first tap goes to the game (use the item); the second starts the hook and is swallowed.
+        static bool lbPrev = false, swallow = false;
+        static int64_t lastPress = 0;
+        const bool lb = (pad->buttons & 0x0100) != 0;
+        down = false;
+        if (lb && !lbPrev) {
+            if (phase == 0 && !g_firstPerson && lastPress && now - lastPress < 320) { down = true; swallow = true; lastPress = 0; }
+            else lastPress = now;
+        }
+        if (!lb) swallow = false;
+        lbPrev = lb;
+        if (swallow) pad->buttons &= ~uint16_t(0x0100);
+        prev = false;  // every double tap is a fresh press
+    } else {
+        down = (pad->buttons & bit) != 0;
+        if (down) pad->buttons &= ~bit;
+    }
     if (down && !prev && phase == 0 && player()) {
         const uint32_t st = playerState();
         g_hookHideView = !(st == 11 || st == 12 || st == 15);  // in the air the aim view is left visible (and its limits show)
@@ -649,6 +674,11 @@ uint16_t rollButtonBit(const std::string& name) {
 }
 
 // Input simplifications on the XInput bits the game reads: LB 0x100, RB 0x200, A 0x1000, X 0x4000.
+int rightSign() {
+    if (g_mapScore > 200.0) return 1;
+    if (g_mapScore < -200.0) return -1;
+    return 0;
+}
 int hookAssist() { return config().enabled && config().hookAssist ? 1 : 0; }
 
 void filterPad(TzPad* pad) {
@@ -657,6 +687,19 @@ void filterPad(TzPad* pad) {
     g_stickY = std::clamp(pad->leftY / 32767.0f, -1.0f, 1.0f);
     const bool r3Hook = hookButtonBit(c.hookButton) == 0x0080;
     if (c.disableR3 && !r3Hook) pad->buttons &= ~uint16_t(0x0080);
+
+    // L3 toggles a fixed crouch: RB (the game's crouch) is held for you until L3 is pressed again.
+    if (c.crouchToggle && c.hookButton != "ls") {
+        static bool l3Prev = false, crouched = false;
+        const bool l3 = (pad->buttons & 0x0040) != 0;
+        if (l3 && !l3Prev) {
+            crouched = !crouched;
+            logf("crouch %s", crouched ? "fixed" : "released");
+        }
+        l3Prev = l3;
+        pad->buttons &= ~uint16_t(0x0040);
+        if (crouched) pad->buttons |= 0x0200;
+    }
 
     // Roll on one button: RB, then A a moment later, held for rollMs (the stick keeps choosing the direction).
     static int64_t rollStart = 0;
@@ -736,5 +779,6 @@ TZ_EXPORT int TzPluginInit(const TzPluginApi* api, TzPluginHooks* hooks) {
     hooks->adjustCamera = &adjustCamera;
     hooks->filterPad = &filterPad;
     hooks->hookAssist = &hookAssist;
+    hooks->rightSign = &rightSign;
     return 0;
 }

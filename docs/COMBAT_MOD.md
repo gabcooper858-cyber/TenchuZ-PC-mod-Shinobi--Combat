@@ -63,3 +63,14 @@ Written without the game disc, so it was only syntax-checked. Things to verify f
   low near edges, or set it to 0.
 - New defaults: `run_speed = 1.3`, `jump_height = 1.2`, `landing_stagger_height = 1400` (hard landings
   rarely stagger you). An existing `combat.ini` keeps its old values: delete it to get the new ones.
+
+## Buttons (v13)
+
+- `hook_button = lb2` (default): a double tap on LB throws the hook; a single LB still uses the item. R3 is
+  free again for aiming items (shurikens...) in first person. The hook keeps the third-person view.
+  Double taps do nothing while you aim in first person. Existing `combat.ini` files keep `hook_button = r3`
+  until you edit the line.
+- `crouch_toggle = true`: L3 toggles a fixed crouch (RB is held for you) until L3 is pressed again.
+  The wall hug that was on L3 is lost.
+- The hook marker now sits on the hook point on the screen. It needs a few seconds of running to learn the
+  camera's side (like `air_control`); until then it stays above the middle of the screen.
