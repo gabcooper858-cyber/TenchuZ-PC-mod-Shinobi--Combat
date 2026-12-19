@@ -67,6 +67,8 @@ typedef struct TzPluginHooks {
     // +1 / -1: which way the camera's right vector points in world space ((fz,0,-fx) or its opposite, learnt by the
     // plugin from the real movement); 0 = not known yet. Used to place the hook marker on the screen.
     int (*rightSign)(void);
+    // Posture bars for the on-screen display: fills 0..1 (1 = about to break). Returns bit 1 = player bar, bit 2 = enemy bar.
+    int (*postureHud)(float* player, float* enemy);
 } TzPluginHooks;
 
 #ifdef __cplusplus

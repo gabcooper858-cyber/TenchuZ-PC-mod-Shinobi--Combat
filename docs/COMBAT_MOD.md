@@ -74,3 +74,14 @@ Written without the game disc, so it was only syntax-checked. Things to verify f
   The wall hug that was on L3 is lost.
 - The hook marker now sits on the hook point on the screen. It needs a few seconds of running to learn the
   camera's side (like `air_control`); until then it stays above the middle of the screen.
+
+## Deflect, posture bars, wall hug (v14)
+
+- Deflect chain (`deflect_chain_ms = 700`): after one deflect, the next blocked hits within 700 ms deflect too, so enemy
+  combos and a second enemy hitting right after the first can be deflected without re-timing each one.
+  `deflect_window_ms` is now 280.
+- Wide guard (`wide_guard = 0.4`): while LT is held, hits that slip past the block do 40% less damage.
+- Posture bars (`posture_bar = true`): the enemy you last fought at the top, yours at the bottom; they fill from
+  both sides to the middle and turn red near breaking. The fill is the game's guard gauge, lost.
+- `wall_button = y`: Y does the wall hug (the game: click LS). `roll_button` is now `none`; roll with RB + A,
+  or crouch with L3 and press A.

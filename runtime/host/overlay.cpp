@@ -15,6 +15,7 @@
 #include "net/presence.h"
 #include "net/steam.h"
 #include "kernel/cheats.h"
+#include "kernel/plugins.h"
 #include "kernel/control.h"
 #include "kernel/mod_manager.h"
 #include "kernel/play_as.h"
@@ -796,6 +797,26 @@ void drawNotice(const std::string& text) {
         ImGui::TextUnformatted(text.c_str());
     }
     ImGui::End();
+}
+
+// Posture bars (Shinobi Combat): the enemy's at the top, the player's at the bottom, filling from both sides to the middle.
+void drawPostureBar(float centerX, float y, float halfWidth, float height, float fill) {
+    ImDrawList* d = ImGui::GetForegroundDrawList();
+    fill = std::clamp(fill, 0.0f, 1.0f);
+    d->AddRectFilled(ImVec2(centerX - halfWidth - 2, y - 2), ImVec2(centerX + halfWidth + 2, y + height + 2), IM_COL32(0, 0, 0, 150), 3.0f);
+    const float w = halfWidth * fill;
+    const bool critical = fill > 0.85f;
+    const ImU32 color = critical ? IM_COL32(235, 60, 40, 255) : IM_COL32(245, 190, 70, 255);
+    d->AddRectFilled(ImVec2(centerX - w, y), ImVec2(centerX + w, y + height), color, 2.0f);
+    d->AddRect(ImVec2(centerX - halfWidth - 2, y - 2), ImVec2(centerX + halfWidth + 2, y + height + 2), IM_COL32(255, 255, 255, 120), 3.0f);
+}
+void drawPostureBars() {
+    float player = 0, enemy = 0;
+    const int flags = tz::plugins::postureHud(&player, &enemy);
+    if (!flags) return;
+    const ImGuiIO& io = ImGui::GetIO();
+    if (flags & 2) drawPostureBar(io.DisplaySize.x * 0.5f, io.DisplaySize.y * 0.06f, io.DisplaySize.x * 0.17f, io.DisplaySize.y * 0.012f, enemy);
+    if (flags & 1) drawPostureBar(io.DisplaySize.x * 0.5f, io.DisplaySize.y * 0.90f, io.DisplaySize.x * 0.12f, io.DisplaySize.y * 0.010f, player);
 }
 
 // Grappling hook available: a small ring and diamond above the middle of the screen.
@@ -1741,7 +1762,8 @@ void render(ID3D11RenderTargetView* target, float fps) {
         notice = true;
     }
     const bool marker = !g_open && !g_hudHidden && g_hookMarker.load(std::memory_order_relaxed);
-    if (!g_open && !showFps && !notice && !marker) return;
+    const bool bars = !g_open && !g_hudHidden;
+    if (!g_open && !showFps && !notice && !marker && !bars) return;
     std::lock_guard lock(g_mutex);
     ImGui_ImplDX11_NewFrame();
 #ifdef _WIN32
@@ -1759,6 +1781,7 @@ void render(ID3D11RenderTargetView* target, float fps) {
     if (showFps) drawFps(fps);
     if (notice) drawNotice(noticeText);
     if (marker) drawHookMarker();
+    if (bars) drawPostureBars();
     if (g_open) drawMenu();
     ImGui::Render();
     g_context->OMSetRenderTargets(1, &target, nullptr);

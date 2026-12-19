@@ -54,7 +54,11 @@ struct Config {
     float guardDamageToEnemies = 1.5f;  // posture pressure: blocked hits drain an enemy's gauge faster
     float guardDamageToPlayer = 1.0f;   // ... and yours
     // Deflect: guard pressed just before the hit
-    int deflectWindowMs = 220;          // 0 = off
+    int deflectWindowMs = 280;          // 0 = off
+    int deflectChainMs = 700;           // after a deflect, further blocked hits this soon (combos, a second enemy) deflect too
+    float wideGuard = 0.4f;             // while guarding, hits that get past the block do this much less damage
+    bool postureBar = true;             // posture bars on the screen (yours and your enemy's)
+    std::string wallButton = "y";       // wall hug (the game: click LS) on one button; the roll then keeps RB + A
     float deflectGaugeGain = 12.0f;     // gauge restored by a successful deflect (of 100)
     float deflectPunish = 0.0f;         // guard damage still taken on a deflect, as a share of the hit
     // Posture damage from hits that land (not blocked): share of the damage taken off the gauge
@@ -75,7 +79,7 @@ struct Config {
     bool lockOnLatch = false;    // tap RT to lock on, tap again to release (instead of holding)
     int blockDelayMs = 90;       // LT must be held this long before the block starts (keeps LT + A, the long jump)
     bool blockOnLt = true;       // LT alone blocks (the game wants LT + X)
-    std::string rollButton = "y";  // one button for the roll (the game wants RB + A): y, back, ls, rs, none
+    std::string rollButton = "none";  // one button for the roll (the game wants RB + A): y, back, ls, rs, none
     int rollMs = 170;
     std::string hookButton = "lb2";  // one-button hook: enters the aim view, fires if a point is valid, leaves
     bool crouchToggle = true;    // L3 toggles a fixed crouch (RB held for you) until pressed again
@@ -112,7 +116,17 @@ guard_damage_to_player = 1.0
 ; --- Deflect (Sekiro-style) ----------------------------------------------------
 ; Press guard (LT by default) just before a hit lands: the hit costs no posture
 ; and gives some back. 0 turns it off. About 220 ms is generous; 120 is strict.
-deflect_window_ms = 220
+deflect_window_ms = 280
+; After a successful deflect, the next blocked hits within this many ms deflect as well (enemy combos,
+; or a second enemy hitting right after the first). 0 = only the first window.
+deflect_chain_ms = 700
+; While you guard (LT), hits that slip past the block (side, late, a second enemy) do this much less
+; damage: a wider, more forgiving guard. 0 = off, 1 = full protection.
+wide_guard = 0.4
+; Posture bars: yours at the bottom, your enemy's (the last one you fought) at the top.
+posture_bar = true
+; Wall hug (the game: click LS, which now toggles the crouch) on one button. Values: y, back, rs, none.
+wall_button = y
 deflect_gauge_gain = 12
 ; Share of the guard damage you still take on a deflect (0 = none).
 deflect_punish = 0.0
@@ -161,7 +175,7 @@ block_on_lt = true
 block_delay_ms = 90
 ; One button for the roll (the game wants RB + A, plus the left stick for the direction):
 ; y (replaces "recenter camera"), back, ls, rs, or none. The stick still picks the direction.
-roll_button = y
+roll_button = none
 roll_ms = 170
 ; Swallow R3, the button that opens the first-person view. It is also how the hook is aimed, so
 ; the grappling hook stops working while this is true.
@@ -222,6 +236,10 @@ void load() {
         else if (key == "guard_damage_to_enemies") c.guardDamageToEnemies = parseFloat(value, c.guardDamageToEnemies);
         else if (key == "guard_damage_to_player") c.guardDamageToPlayer = parseFloat(value, c.guardDamageToPlayer);
         else if (key == "deflect_window_ms") c.deflectWindowMs = int(parseFloat(value, float(c.deflectWindowMs)));
+        else if (key == "deflect_chain_ms") c.deflectChainMs = int(parseFloat(value, float(c.deflectChainMs)));
+        else if (key == "wide_guard") c.wideGuard = parseFloat(value, c.wideGuard);
+        else if (key == "posture_bar") c.postureBar = parseBool(value, c.postureBar);
+        else if (key == "wall_button") c.wallButton = value;
         else if (key == "deflect_gauge_gain") c.deflectGaugeGain = parseFloat(value, c.deflectGaugeGain);
         else if (key == "deflect_punish") c.deflectPunish = parseFloat(value, c.deflectPunish);
         else if (key == "posture_on_hit_enemies") c.postureOnHitEnemies = parseFloat(value, c.postureOnHitEnemies);
@@ -253,6 +271,9 @@ void load() {
     c.guardDamageToEnemies = std::clamp(c.guardDamageToEnemies, 0.0f, 20.0f);
     c.guardDamageToPlayer = std::clamp(c.guardDamageToPlayer, 0.0f, 20.0f);
     c.deflectWindowMs = std::clamp(c.deflectWindowMs, 0, 1000);
+    c.deflectChainMs = std::clamp(c.deflectChainMs, 0, 3000);
+    c.wideGuard = std::clamp(c.wideGuard, 0.0f, 0.95f);
+    std::transform(c.wallButton.begin(), c.wallButton.end(), c.wallButton.begin(), [](unsigned char ch) { return char(std::tolower(ch)); });
     c.runSpeed = std::clamp(c.runSpeed, 0.25f, 4.0f);
     c.jumpHeight = std::clamp(c.jumpHeight, 0.25f, 4.0f);
     c.airControl = std::clamp(c.airControl, 0.0f, 3.0f);
@@ -305,6 +326,14 @@ std::atomic<bool> g_guardHeld{false};
 
 // The gauge before this frame's hits: the mid-asm hook sees only the value after the hit.
 std::atomic<float> g_playerGaugeBefore{100.0f};
+std::atomic<int64_t> g_lastDeflectAt{0};
+std::atomic<uint32_t> g_lastEnemy{0};
+std::atomic<int64_t> g_lastEnemyAt{0};
+void noteEnemy(uint32_t enemy) {
+    if (!enemy) return;
+    g_lastEnemy = enemy;
+    g_lastEnemyAt = nowMs();
+}
 int64_t g_lastFrameMs = 0;
 
 // Float constants rewritten while the mod is on (originals kept; the cheats' own patches of
@@ -485,6 +514,11 @@ void adjustDamage(uint32_t target, uint32_t attacker, double* damagePtr) {
     if (!c.enabled || !target || damage <= 0.0 || damage >= 1000.0) return;  // heals and stealth kills untouched
     if (playerType(target)) {
         damage *= c.damageTaken;
+        if (g_guardHeld.load() && c.wideGuard > 0.0f) damage *= 1.0 - c.wideGuard;  // a forgiving guard
+        if (attacker) {
+            const uint32_t at = load32(attacker + 0xA0);
+            if (!(at & 0x1000) && !(at & 0x10000)) noteEnemy(attacker);
+        }
         dropPosture(target, damage * c.postureOnHitPlayer);
         return;
     }
@@ -492,6 +526,7 @@ void adjustDamage(uint32_t target, uint32_t attacker, double* damagePtr) {
     const uint32_t type = attacker ? load32(attacker + 0xA0) : 0;
     const bool byPlayer = (type & 0x1000) || ((type & 0x10000) && p && load32(attacker + 0xCC) == load32(p + 0x9C));
     if (byPlayer) {
+        noteEnemy(target);
         damage *= c.damageDealt;
         dropPosture(target, damage * c.postureOnHitEnemies);
     }
@@ -508,8 +543,13 @@ double adjustGuardGauge(uint32_t character, double gauge) {
 
     if (isPlayer) {
         const int64_t down = g_guardDownAt.load();
-        const bool deflect = c.deflectWindowMs > 0 && g_guardHeld.load() && down && nowMs() - down <= c.deflectWindowMs;
+        const int64_t nowT = nowMs();
+        const int64_t lastDeflect = g_lastDeflectAt.load();
+        const bool fresh = down && nowT - down <= c.deflectWindowMs;
+        const bool chained = lastDeflect && nowT - lastDeflect <= c.deflectChainMs;
+        const bool deflect = c.deflectWindowMs > 0 && g_guardHeld.load() && (fresh || chained);
         if (deflect) {
+            g_lastDeflectAt = nowT;
             spent *= c.deflectPunish;
             const double result = std::min(kGaugeMax, before - spent + c.deflectGaugeGain);
             TZ_TRACE("combat", "[combat] DEFLECT %.1f ms after guard: gauge %.1f -> %.1f", double(nowMs() - down), before, result);
@@ -518,6 +558,7 @@ double adjustGuardGauge(uint32_t character, double gauge) {
         spent *= c.guardDamageToPlayer;
     } else {
         spent *= c.guardDamageToEnemies;
+        noteEnemy(character);
     }
     const double result = before - spent;
     TZ_TRACE("combat", "[combat] blocked hit on %08X (%s): gauge %.1f -> %.1f", character, isPlayer ? "player" : "enemy",
@@ -674,6 +715,23 @@ uint16_t rollButtonBit(const std::string& name) {
 }
 
 // Input simplifications on the XInput bits the game reads: LB 0x100, RB 0x200, A 0x1000, X 0x4000.
+// Posture bars: 0..1 fill (how much of the guard gauge is gone). Returns bit 1 for the player, bit 2 for the enemy.
+int postureHud(float* player, float* enemy) {
+    const Config& c = config();
+    int flags = 0;
+    if (!c.enabled || !c.postureBar) return 0;
+    const uint32_t p = ::player();
+    if (p && loadFloat(p + 0x118C) > 0.0f) {
+        const float fill = 1.0f - std::clamp(loadFloat(p + kGauge) / float(kGaugeMax), 0.0f, 1.0f);
+        if (fill > 0.02f) { *player = fill; flags |= 1; }
+    }
+    const uint32_t e = g_lastEnemy.load();
+    if (e && nowMs() - g_lastEnemyAt.load() < 6000 && loadFloat(e + 0x118C) > 0.0f) {
+        *enemy = 1.0f - std::clamp(loadFloat(e + kGauge) / float(kGaugeMax), 0.0f, 1.0f);
+        flags |= 2;
+    }
+    return flags;
+}
 int rightSign() {
     if (g_mapScore > 200.0) return 1;
     if (g_mapScore < -200.0) return -1;
@@ -699,6 +757,14 @@ void filterPad(TzPad* pad) {
         l3Prev = l3;
         pad->buttons &= ~uint16_t(0x0040);
         if (crouched) pad->buttons |= 0x0200;
+    }
+
+    // Wall hug on one button (the game: click LS).
+    if (c.wallButton != "none") {
+        const uint16_t wb = c.wallButton == "y" ? 0x8000 : c.wallButton == "back" ? 0x0020 : c.wallButton == "rs" ? 0x0080 : 0;
+        if (wb && wb != hookButtonBit(c.hookButton)) {
+            if (pad->buttons & wb) { pad->buttons &= ~wb; pad->buttons |= 0x0040; }
+        }
     }
 
     // Roll on one button: RB, then A a moment later, held for rollMs (the stick keeps choosing the direction).
@@ -780,5 +846,6 @@ TZ_EXPORT int TzPluginInit(const TzPluginApi* api, TzPluginHooks* hooks) {
     hooks->filterPad = &filterPad;
     hooks->hookAssist = &hookAssist;
     hooks->rightSign = &rightSign;
+    hooks->postureHud = &postureHud;
     return 0;
 }

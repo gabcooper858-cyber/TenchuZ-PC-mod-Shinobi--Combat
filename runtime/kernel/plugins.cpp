@@ -141,6 +141,12 @@ double grappleRayLength(double original) {
         if (p.grappleRayLength) length = p.grappleRayLength(length);
     return length;
 }
+int postureHud(float* player, float* enemy) {
+    int flags = 0;
+    for (const auto& p : all())
+        if (p.postureHud) flags |= p.postureHud(player, enemy);
+    return flags;
+}
 int rightSign() {
     for (const auto& p : all())
         if (p.rightSign) if (int v = p.rightSign()) return v;

@@ -18,5 +18,6 @@ void adjustCamera(float* eye, float* target);
 void filterPad(TzPad& pad);
 bool hookAssist();
 int rightSign();
+int postureHud(float* player, float* enemy);
 
 }  // namespace tz::plugins
