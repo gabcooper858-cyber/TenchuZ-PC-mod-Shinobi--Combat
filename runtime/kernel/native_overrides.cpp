@@ -262,6 +262,8 @@ namespace {
 float g_shownCamera[8];
 bool g_haveShownCamera = false;
 std::atomic<bool> g_inHookProbe{false};
+float g_hookAimDir[3] = {0, 0, 0};   // the direction of the last fan success found by the game's own verdict call
+int64_t g_hookAimAtMs = 0;
 
 constexpr uint32_t kCamGlobalA = 0x8340BD80, kCamGlobalB = 0x8340BD50;
 
@@ -273,7 +275,7 @@ void storeVec3(uint32_t address, const float v[3]) {
 }
 
 // Runs the verdict (original) on the fan. Returns the context of the first success, else of the plain call.
-bool hookFan(PPCContext& ctx, uint8_t* base, uint32_t player, PPCFunc* verdict) {
+bool hookFan(PPCContext& ctx, uint8_t* base, uint32_t player, PPCFunc* verdict, bool remember) {
     float a[3], b[3];
     loadVec3(kCamGlobalA, a);
     loadVec3(kCamGlobalB, b);
@@ -316,6 +318,11 @@ bool hookFan(PPCContext& ctx, uint8_t* base, uint32_t player, PPCFunc* verdict) 
         if (int32_t(trial.r3.u32) > 0) {
             ctx = trial;
             found = true;
+            if (remember) {
+                std::memcpy(g_hookAimDir, dir, sizeof(dir));
+                g_hookAimAtMs = int64_t(std::chrono::duration_cast<std::chrono::milliseconds>(
+                    std::chrono::steady_clock::now().time_since_epoch()).count());
+            }
             break;
         }
     }
@@ -330,7 +337,7 @@ TZ_OVERRIDE(82363860) {
         return;
     }
     PPCContext fan = ctx;
-    if (hookFan(fan, base, ctx.r3.u32, &__imp__sub_82363860)) {
+    if (hookFan(fan, base, ctx.r3.u32, &__imp__sub_82363860, true)) {
         ctx = fan;
         return;
     }
@@ -357,7 +364,7 @@ void hookAssistProbe(PPCContext& ctx, uint8_t* base) {
         if (!hooking && alive && state != 36) {  // not while swimming either
             g_inHookProbe.store(true, std::memory_order_relaxed);
             PPCContext probe = ctx;
-            available = hookFan(probe, base, player, &__imp__sub_82363860);
+            available = hookFan(probe, base, player, &__imp__sub_82363860, false);
             g_inHookProbe.store(false, std::memory_order_relaxed);
         }
     }
@@ -377,6 +384,19 @@ TZ_OVERRIDE(823E1328) {
             float shown[8];
             for (int i = 0; i < 8; ++i) shown[i] = steps.previous[i] + (steps.current[i] - steps.previous[i]) * steps.fraction;
             plugins::adjustCamera(shown, shown + 4);  // plugins (Shinobi Combat): shoulder camera
+            {   // While the hook is aimed or thrown the view looks along the fan direction that found the point,
+                // so the game's own throw (which follows the view) goes to the marked wall or ledge.
+                const uint32_t pl = load32(0x82B58A58);
+                const uint32_t st = pl ? load32(pl + 0x1220) : 0;
+                const int64_t nowMs = int64_t(std::chrono::duration_cast<std::chrono::milliseconds>(
+                    std::chrono::steady_clock::now().time_since_epoch()).count());
+                if (plugins::hookAssist() && (st == 34 || nowMs - g_hookAimAtMs < 900) && g_hookAimAtMs) {
+                    const float dx = shown[4] - shown[0], dy = shown[5] - shown[1], dz = shown[6] - shown[2];
+                    const float len = std::sqrt(dx * dx + dy * dy + dz * dz);
+                    if (len > 1.0f)
+                        for (int i = 0; i < 3; ++i) shown[4 + i] = shown[i] + g_hookAimDir[i] * len;
+                }
+            }
             std::memcpy(g_shownCamera, shown, sizeof(shown));
             g_haveShownCamera = true;
             hookAssistProbe(ctx, base);

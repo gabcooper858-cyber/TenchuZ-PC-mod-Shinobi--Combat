@@ -1,0 +1,311 @@
+# Builds the runtime (no game code: the game module is compiled from each player's own disc on
+# its first start) and packages it for Windows and Linux; tags v* publish both as a release.
+# android-dev (docs/ANDROID_STABILIZATION.md) is built too: its android-apk artifact is the
+# experimental test build for Android testers. A green android-apk job proves the APK builds and
+# passes tools/check_android_apk.py, not that the game works on a phone.
+name: build
+
+on:
+  push:
+    branches: [main, android-dev]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+# The version the F1 menu's updater compares with the latest release: the tag for releases.
+env:
+  # A tag is its own version; every push to main is released as v1.0.<run number> (the fork's automatic
+  # releases, newest number = newest build); anything else is a development build.
+  TENCHU_VERSION: ${{ github.ref_type == 'tag' && github.ref_name || (github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && format('v1.0.{0}', github.run_number) || 'dev') }}
+  # The in-game updater of these builds looks for releases in this repository (cmake/CMakeLists.txt).
+  TENCHU_DEFAULT_REPO: ${{ github.repository }}
+
+jobs:
+  # The Android kit (tools/make_android_kit.py): the NDK pieces the packages' bundled Zig needs to
+  # build the Android APK's game module on a player's PC (TenchuZ --android-module). No game code.
+  android-kit:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+      - name: NDK
+        # Twenty fixed answers fit in the pipe: no SIGPIPE failure under pipefail (unlike yes).
+        run: printf 'y\n%.0s' {1..20} | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;29.0.14206865" > /dev/null
+      - name: Make the kit
+        run: python3 -I tools/make_android_kit.py "$ANDROID_HOME/ndk/29.0.14206865" build/android/android_kit.tar.xz
+      - uses: actions/upload-artifact@v5
+        with:
+          name: android-kit
+          path: build/android/android_kit.tar.xz
+
+  # The experimental Android APK (arm64-v8a): runtime only, like the PC packages; players build its
+  # game module on their PC ("Android module.cmd"). docs/ANDROID_PORT.md.
+  android-apk:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - name: Host tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends ninja-build glslang-tools nasm pkg-config \
+            patchelf patch make bison flex autoconf automake libtool libjson-perl xz-utils file unzip python3-pip > /dev/null
+          # Mesa (Turnip) needs meson >= 1.5 (Ubuntu 24.04 has 1.3) and Python's mako, yaml and packaging.
+          python3 -m pip install --user --break-system-packages -q meson==1.10.1 mako==1.3.10 pyyaml==6.0.3 packaging==25.0
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+      - name: Android SDK pieces
+        run: |
+          printf 'y\n%.0s' {1..20} | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;29.0.14206865" "platforms;android-35" \
+            "build-tools;35.0.1" > /dev/null
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/29.0.14206865" >> "$GITHUB_ENV"
+      # SDL3, vkd3d-shader, DXVK, FFmpeg, Turnip and libadrenotools for Android, cached like the Linux build's dependencies.
+      - name: Restore the Android dependencies
+        id: cache
+        uses: actions/cache/restore@v4
+        with:
+          path: build/deps-android-arm64-v8a
+          key: android-deps-arm64-${{ hashFiles('tools/setup_android_deps.sh', 'tools/build_xma_codec.py', 'tools/patches/vkd3d-clipdistance.patch', 'tools/patches/dxvk-android.patch') }}
+      - name: Android dependencies
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: bash tools/setup_android_deps.sh arm64-v8a
+      - name: Save the Android dependencies
+        if: steps.cache.outputs.cache-hit != 'true' && github.event_name != 'pull_request'
+        uses: actions/cache/save@v4
+        with:
+          path: build/deps-android-arm64-v8a
+          key: ${{ steps.cache.outputs.cache-primary-key }}
+      - name: Generator sources (simde headers) and Dear ImGui
+        run: |
+          python3 tools/setup_generator.py --destination build/xenonrecomp-src
+          python3 tools/fetch_imgui.py
+      # Signed with the release key when the repository has it (secrets ANDROID_KEYSTORE_BASE64,
+      # ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS, ANDROID_KEY_PASSWORD). Without it (forks, or
+      # before the key exists) it is a debug build signed with this runner's throwaway key: a CI
+      # artifact only (android-apk-debug), never published, because every such APK has a different
+      # signature and cannot update the one before it.
+      - name: APK
+        id: apk
+        env:
+          KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          TENCHU_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          TENCHU_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          TENCHU_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          if [ -n "$KEYSTORE_BASE64" ]; then
+            printf '%s' "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/release.keystore"
+            export TENCHU_KEYSTORE="$RUNNER_TEMP/release.keystore"
+            echo "artifact=TenchuZ-android-arm64" >> "$GITHUB_OUTPUT"
+          else
+            echo "::warning::No Android signing key (ANDROID_KEYSTORE_BASE64): debug APK, not published."
+            echo "artifact=android-apk-debug" >> "$GITHUB_OUTPUT"
+          fi
+          status=0
+          TENCHU_SIMDE_DIR=build/xenonrecomp-src/thirdparty/simde bash tools/build_android.sh arm64-v8a || status=$?
+          rm -f "$RUNNER_TEMP/release.keystore"
+          exit $status
+      - name: Verify the APK
+        run: python3 tools/check_android_apk.py build/android-arm64-v8a/TenchuZ-android-arm64.apk "$TENCHU_VERSION"
+      - uses: actions/upload-artifact@v5
+        with:
+          name: ${{ steps.apk.outputs.artifact }}
+          path: build/android-arm64-v8a/TenchuZ-android-arm64.apk
+
+  windows:
+    needs: android-kit
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v5
+        with:
+          name: android-kit
+          path: build/android
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      # The generator (XenonRecomp, pinned and patched), prebuilt FFmpeg, SDL3, Dear ImGui and
+      # the runtime; no disc, so no game module.
+      - name: Build runtime
+        shell: pwsh
+        run: powershell -ExecutionPolicy Bypass -File tools/build.ps1 -SkipRecomp -Target TenchuZ
+      - name: Package
+        shell: pwsh
+        run: powershell -ExecutionPolicy Bypass -File tools/package.ps1 -Zip
+      - name: Regression checks (no game data)
+        shell: pwsh
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File tools/test_regressions.ps1
+      - name: Verify standalone Windows setup
+        shell: pwsh
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File tools/test_standalone_windows.ps1
+      - name: Verify packaged version
+        shell: pwsh
+        run: python tools/check_build_version.py dist/TenchuZ/TenchuZ.exe "$env:TENCHU_VERSION"
+      - name: Verify multiplayer launch files
+        shell: pwsh
+        run: |
+          foreach ($file in 'Multiplayer.cmd', 'tools/launch_system_link.ps1', 'docs/multiplayer-guide.md',
+                    'Android module.cmd', 'tools/android_kit.tar.xz') {
+            if (-not (Test-Path -LiteralPath "dist/TenchuZ/$file" -PathType Leaf)) { throw "Missing multiplayer file: $file" }
+          }
+      - uses: actions/upload-artifact@v5
+        with:
+          name: TenchuZ-windows-x64
+          path: dist/TenchuZ-windows-x64.zip
+
+  linux:
+    needs: android-kit
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v5
+        with:
+          name: android-kit
+          path: build/android
+      # The build directory is cached (the generator, vkd3d, SDL3, DXVK and FFmpeg builds): keyed
+      # on the recipes and pinned sources, so a new cache is made only when those change; any
+      # older one is a starting point (ninja rebuilds what changed).
+      - name: Restore the build directory
+        id: cache
+        uses: actions/cache/restore@v4
+        with:
+          path: build/linux-release
+          key: linux-release-${{ hashFiles('tools/build_linux_release.sh', 'tools/install_linux_deps.sh', 'tools/setup_linux_deps.sh', 'tools/build_xma_codec.py', 'tools/setup_generator.py', 'tools/patches/*') }}
+          restore-keys: linux-release-
+      # In Ubuntu 22.04 (glibc 2.35), so that the release runs on Ubuntu 22.04 / Mint 21 /
+      # Debian 12 / SteamOS and newer (tools/build_linux_release.sh).
+      - name: Build runtime (Ubuntu 22.04 container)
+        run: |
+          mkdir -p build/linux-release
+          docker run --rm -e TENCHU_VERSION -e TENCHU_DEFAULT_REPO -v "$PWD:/src" -v "$PWD/build/linux-release:/build" ubuntu:22.04 \
+            sh /src/tools/build_linux_release.sh /src /build
+          sudo chown -R "$(id -u):$(id -g)" build
+      - name: Save the build directory
+        if: steps.cache.outputs.cache-hit != 'true' && github.event_name != 'pull_request'
+        uses: actions/cache/save@v4
+        with:
+          path: build/linux-release
+          key: ${{ steps.cache.outputs.cache-primary-key }}
+      - name: Zig (the first-start compiler the package carries)
+        run: |
+          curl -fsSL -o zig.tar.xz https://ziglang.org/download/0.17.0/zig-x86_64-linux-0.17.0.tar.xz
+          echo "1cbe9df9f27e6b78d14ccbca43b6703a404ef79ef1c463de901d7f088d4e2026  zig.tar.xz" | sha256sum -c
+          mkdir -p "$HOME/zig" && tar -C "$HOME/zig" -xJf zig.tar.xz && rm zig.tar.xz
+      - name: Package
+        run: TENCHU_MAX_GLIBC=2.35 sh tools/package_linux.sh build/linux-release
+      - name: Verify packaged version
+        run: python3 tools/check_build_version.py dist/TenchuZ/TenchuZ "$TENCHU_VERSION"
+      - name: Verify multiplayer launch files
+        run: |
+          test -x dist/TenchuZ/Multiplayer.sh
+          test -x dist/TenchuZ/tools/launch_system_link.sh
+          test -f dist/TenchuZ/docs/multiplayer-guide.md
+          test -f dist/TenchuZ/tools/android_kit.tar.xz
+      # The same folder as an AppImage (tools/make_appimage.sh), with pinned tools; checked the way
+      # RecompLauncher runs it: unpacked, APPIMAGE unset, from another folder.
+      - name: AppImage
+        run: |
+          curl -fsSL -o appimagetool https://github.com/AppImage/appimagetool/releases/download/1.9.1/appimagetool-x86_64.AppImage
+          curl -fsSL -o runtime-x86_64 https://github.com/AppImage/type2-runtime/releases/download/20251108/runtime-x86_64
+          echo "ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0  appimagetool" | sha256sum -c
+          echo "2fca8b443c92510f1483a883f60061ad09b46b978b2631c807cd873a47ec260d  runtime-x86_64" | sha256sum -c
+          chmod +x appimagetool
+          sh tools/make_appimage.sh dist/TenchuZ dist/TenchuZ-linux-x64.AppImage "$PWD/appimagetool" "$PWD/runtime-x86_64"
+          rm appimagetool runtime-x86_64
+          mkdir -p /tmp/appimage-check && cd /tmp/appimage-check
+          "$GITHUB_WORKSPACE/dist/TenchuZ-linux-x64.AppImage" --appimage-extract >/dev/null
+          test -f squashfs-root/recomplauncher.json
+          cd /tmp && env -u APPIMAGE /tmp/appimage-check/squashfs-root/AppRun --version
+          rm -rf /tmp/appimage-check
+      - uses: actions/upload-artifact@v5
+        with:
+          name: TenchuZ-linux-x64
+          path: |
+            dist/TenchuZ-linux-x64.tar.xz
+            dist/TenchuZ-linux-x64.AppImage
+
+  # The experimental APK never holds back the PC release: it waits for android-apk to finish, but
+  # publishes whenever the Windows and Linux packages succeeded.
+  release:
+    needs: [windows, linux, android-apk]
+    # Tags need both PC packages. Pushes to main publish an automatic release as soon as the Windows
+    # package is built (the Linux one is added when it succeeded).
+    if: >-
+      always() && needs.windows.result == 'success' && (
+        (startsWith(github.ref, 'refs/tags/v') && needs.linux.result == 'success') ||
+        github.ref == format('refs/heads/{0}', github.event.repository.default_branch))
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v5
+        with:
+          pattern: TenchuZ-*
+          path: release-assets
+          merge-multiple: true
+      # The PC packages are required; the APK is published only when it was signed with the
+      # release key (unsigned builds are uploaded as android-apk-debug, outside this pattern).
+      - name: Check the packages
+        run: |
+          test -f release-assets/TenchuZ-windows-x64.zip
+          if [ "${{ github.ref_type }}" = tag ]; then
+            test -f release-assets/TenchuZ-linux-x64.tar.xz
+            test -f release-assets/TenchuZ-linux-x64.AppImage
+          fi
+          [ -f release-assets/TenchuZ-android-arm64.apk ] || echo "::warning::No signed Android APK in this release."
+          [ "${{ needs.android-apk.result }}" = success ] || echo "::warning::The Android APK build did not succeed."
+      # Each package twice: with the version in its name (RecompLauncher and the release standards),
+      # and under the fixed name the in-game updater of earlier releases looks for. Same bytes, so
+      # launchers take them for one build.
+      - name: Versioned names
+        run: |
+          for name in windows-x64.zip linux-x64.tar.xz linux-x64.AppImage android-arm64.apk; do
+            [ -f "release-assets/TenchuZ-$name" ] || continue
+            cp "release-assets/TenchuZ-$name" "release-assets/TenchuZ-${{ env.TENCHU_VERSION }}-$name"
+          done
+          ls -l release-assets
+      - name: Publish the platform packages
+        if: github.ref_type == 'tag'
+        uses: softprops/action-gh-release@v2
+        with:
+          body_path: .github/release-notes.txt
+          fail_on_unmatched_files: false
+          prerelease: ${{ contains(github.ref_name, '-') }}
+          make_latest: ${{ contains(github.ref_name, '-') && 'false' || 'true' }}
+          files: |
+            release-assets/TenchuZ-${{ env.TENCHU_VERSION }}-windows-x64.zip
+            release-assets/TenchuZ-${{ env.TENCHU_VERSION }}-linux-x64.tar.xz
+            release-assets/TenchuZ-${{ env.TENCHU_VERSION }}-linux-x64.AppImage
+            release-assets/TenchuZ-${{ env.TENCHU_VERSION }}-android-arm64.apk
+            release-assets/TenchuZ-windows-x64.zip
+            release-assets/TenchuZ-linux-x64.tar.xz
+            release-assets/TenchuZ-linux-x64.AppImage
+            release-assets/TenchuZ-android-arm64.apk
+
+      # Every push to main (or a manual run): a release of its own, tagged with the build's version, so
+      # the in-game updater of earlier builds from this repository finds it.
+      - name: Publish the automatic release
+        if: github.ref_type != 'tag'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ env.TENCHU_VERSION }}
+          name: ${{ env.TENCHU_VERSION }}
+          target_commitish: ${{ github.sha }}
+          body: |
+            Automatic build ${{ github.run_number }} of `${{ github.ref_name }}` (${{ github.sha }}).
+
+            ${{ github.event.head_commit.message }}
+
+            Unzip over your game folder, or use F1 > Update in a build from this repository.
+          prerelease: false
+          make_latest: true
+          fail_on_unmatched_files: false
+          files: |
+            release-assets/TenchuZ-${{ env.TENCHU_VERSION }}-windows-x64.zip
+            release-assets/TenchuZ-${{ env.TENCHU_VERSION }}-linux-x64.tar.xz
+            release-assets/TenchuZ-${{ env.TENCHU_VERSION }}-linux-x64.AppImage
+            release-assets/TenchuZ-windows-x64.zip
+            release-assets/TenchuZ-linux-x64.tar.xz
+            release-assets/TenchuZ-linux-x64.AppImage

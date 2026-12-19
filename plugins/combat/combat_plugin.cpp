@@ -529,12 +529,13 @@ float distance3(const float* a, const float* b) {
 // well back), so first-person views and cutscene cameras pass through untouched. World is y-up,
 // left-handed (Direct3D): right = up x forward.
 int g_hookPhase = 0;              // the one-button hook's phase (0 idle), set by hookMacro
+bool g_hookHideView = false;      // that hook started on the ground: keep the third-person view
 float g_thirdPerson[8];           // the last third-person camera handed out (eye, target)
 bool g_haveThirdPerson = false;
 
 void adjustCamera(float* eye, float* target) {
     const Config& c = config();
-    if (c.enabled && c.hideAimView && g_hookPhase != 0 && g_haveThirdPerson) {  // the aim view is hidden
+    if (c.enabled && c.hideAimView && g_hookPhase != 0 && g_hookHideView && g_haveThirdPerson) {  // the aim view is hidden
         for (int i = 0; i < 4; ++i) { eye[i] = g_thirdPerson[i]; target[i] = g_thirdPerson[4 + i]; }
         return;
     }
@@ -609,6 +610,9 @@ void hookMacro(TzPad* pad, const Config& c) {
     const int64_t now = nowMs();
     if (down) pad->buttons &= ~bit;
     if (down && !prev && phase == 0 && player()) {
+        const uint32_t st = playerState();
+        g_hookHideView = !(st == 11 || st == 12 || st == 15);  // in the air the aim view is left visible (and its limits show)
+        if (!g_hookHideView) logf("hook started in the air (state %u): aim view left visible", st);
         phase = 1;
         t0 = tPhase = now;
     }
