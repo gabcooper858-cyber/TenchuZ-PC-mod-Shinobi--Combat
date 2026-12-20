@@ -138,3 +138,13 @@ Written without the game disc, so it was only syntax-checked. Things to verify f
 - Lock-on switch: pushing the right stick to a side (above ~50%) switches to the next target that way, repeating every
   600 ms while held. The target field is learned with gentler scoring, and the log says what it sees
   (`[lock] locked on, target field not learned: best +0x...`, `[lock] switch ... requested`).
+
+## v21: the plugin's own systems
+- Air hook (`hook_own_air = true`): the game's aim code refuses the hook in the air, so the plugin pulls the player
+  itself. Double-tap LB in the air while looking at a wall or ledge (the marker is shown) pulls the character to that
+  point (accelerating, 0.15-0.55 s; gravity is held off during the pull and a 0.35 s hang). No rope is drawn.
+  The runtime exposes the probe's point to plugins (TzPluginApi::hookPoint). The overrides.txt line of v20 is removed.
+- Lock-on switch: the plugin keeps its own target (the enemy nearest the middle of the view when the lock starts).
+  Pushing the right stick to a side picks the next enemy that way and the plugin turns the camera to it by driving the
+  right stick, so the character faces it and the game's lock-on follows. If the camera turns the wrong way, the game's
+  right-stick X is inverted: tell me. Log lines: `[lock] own target`, `[lock] target A -> B`, `[hook-own] pull ...`.

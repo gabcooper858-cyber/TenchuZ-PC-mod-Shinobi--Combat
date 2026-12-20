@@ -32,6 +32,8 @@ typedef struct TzPluginApi {
     int (*traceEnabled)(const char* category);      // TENCHU_TRACE=<category>
     int (*cheatEnabled)(const char* cheatId);       // F1 > Cheats toggle by id ("jump", "gravity", ...)
     const char* modsDirUtf8;                        // the mods folder (next to TenchuZ.ini)
+    // The hook point the marker probe found a moment ago (world x, y, z): 1 = valid (under 0.4 s old), 0 = none.
+    int (*hookPoint)(float* out3);
 } TzPluginApi;
 
 typedef struct TzPostureEnemy { float x, y, z, fill, maxLife; } TzPostureEnemy;

@@ -20,6 +20,8 @@ bool hookAssist();
 int rightSign();
 int hookPhase();
 int postureHud(float* player, float* enemy);
+// The last hook point the marker probe found (see TzPluginApi::hookPoint).
+int probedHookPoint(float* out3);
 int postureEnemies(TzPostureEnemy* out, int max);
 // Projects a world point with the camera last shown: view-space x/z and y/z. false when unknown or behind the camera.
 bool projectWorldPoint(const float* point, float& tx, float& ty);

@@ -347,29 +347,6 @@ bool hookFan(PPCContext& ctx, uint8_t* base, uint32_t player, PPCFunc* verdict, 
 }
 }  // namespace
 
-// The player's per-frame aim gate (sub_823404C8). In the air the game's action kind (+0x1128) is 5, a kind that
-// clears the aim gate (+0x12CC) every frame, so LB never throws the hook. While the plugin's hook macro runs in
-// the air the kind is the grounded one (0) for the call and the gate is set after it (the throw reads the gate later).
-TZ_OVERRIDE(823404C8) {
-    static uint32_t savedKind = 0;
-    static bool haveSaved = false;
-    const uint32_t pl = ctx.r3.u32;
-    const bool isPlayer = pl && pl == load32(0x82B58A58);
-    const uint32_t st = isPlayer ? load32(pl + 0x1220) : 0;
-    const bool air = st == 11 || st == 12 || st == 15;
-    const bool force = isPlayer && air && plugins::hookPhase() != 0;
-    if (force) {
-        const uint32_t kind = load32(pl + 0x1128);
-        if (kind != 0) { savedKind = kind; haveSaved = true; }
-        store32(pl + 0x1128, 0);
-    } else if (isPlayer && haveSaved) {  // the hook ended: back to the game's own kind
-        if (air && load32(pl + 0x1128) == 0) store32(pl + 0x1128, savedKind);
-        haveSaved = false;
-    }
-    __imp__sub_823404C8(ctx, base);
-    if (force) store32(pl + 0x12cc, 1);
-}
-
 TZ_OVERRIDE(82363860) {
     // The fan only runs while the hook macro is active; other aimed items (shurikens...) keep the game's own verdict.
     if (!plugins::hookAssist() || plugins::hookPhase() == 0 || g_inHookProbe.load(std::memory_order_relaxed)) {
@@ -409,7 +386,18 @@ static bool projectHookPoint(const float* point, float& tx, float& ty) {
     return true;
 }
 
+namespace {
+float g_probePoint[3];
+std::atomic<int64_t> g_probeAtMs{0};
+}  // namespace
 namespace tz::plugins {
+int probedHookPoint(float* out3) {
+    const int64_t at = g_probeAtMs.load();
+    const int64_t now = int64_t(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count());
+    if (!at || now - at > 400 || !out3) return 0;
+    for (int i = 0; i < 3; ++i) out3[i] = g_probePoint[i];
+    return 1;
+}
 bool projectWorldPoint(const float* point, float& tx, float& ty) { return projectHookPoint(point, tx, ty); }
 }  // namespace tz::plugins
 
@@ -442,7 +430,12 @@ void hookAssistProbe(PPCContext& ctx, uint8_t* base) {
                 PPCContext probe = ctx;
                 available = hookFan(probe, base, player, &__imp__sub_82363860, false);
                 g_inHookProbe.store(false, std::memory_order_relaxed);
-                if (available) for (int i = 0; i < 3; ++i) point[i] = loadFloat(player + 4416 + 4 * i);
+                if (available) {
+                    for (int i = 0; i < 3; ++i) point[i] = loadFloat(player + 4416 + 4 * i);
+                    for (int i = 0; i < 3; ++i) g_probePoint[i] = point[i];
+                    g_probeAtMs.store(int64_t(std::chrono::duration_cast<std::chrono::milliseconds>(
+                        std::chrono::steady_clock::now().time_since_epoch()).count()));
+                }
                 if (plugins::hookPhase() == 0)
                     for (int i = 0; i < 4; ++i) { store32(player + 4416 + 4 * i, saveA[i]); store32(player + 5200 + 4 * i, saveB[i]); }
             }

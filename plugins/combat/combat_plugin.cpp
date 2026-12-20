@@ -88,7 +88,8 @@ struct Config {
     int rollMs = 170;
     std::string hookButton = "lb2";  // one-button hook: enters the aim view, fires if a point is valid, leaves
     bool crouchToggle = true;    // L3 toggles a fixed crouch (RB held for you) until pressed again
-    bool hookInAir = true;       // experimental: lets the hook be aimed while jumping or falling
+    bool hookOwnAir = true;      // the air hook is the plugin's own pull (the game's aim code refuses it in the air)
+    bool hookInAir = false;       // experimental: lets the hook be aimed while jumping or falling
     bool hookAssist = true;      // the game looks for a wall/ledge in a fan of directions (no need to look up) + on-screen marker
     bool hideAimView = true;     // during the one-button hook the camera stays in third person (no first-person flash)
     bool disableR3 = false;      // swallow R3 (the first-person view; it also blocks aiming the hook)
@@ -208,7 +209,9 @@ crouch_toggle = true
 ; up. A ring appears on screen while a hook point is available.
 hook_assist = true
 ; Experimental: aim the hook while jumping or falling (the log shows [hook-air] lines to tune it).
-hook_in_air = true
+hook_own_air = true
+; (hook_in_air = true: the old attempt to make the game's own aim work in the air; off.)
+hook_in_air = false
 ; Keep the third-person camera while the hook is being thrown (no flash of first person).
 hide_aim_view = true
 )";
@@ -282,6 +285,7 @@ void load() {
         else if (key == "roll_ms") c.rollMs = int(parseFloat(value, float(c.rollMs)));
         else if (key == "hook_button") c.hookButton = value;
         else if (key == "crouch_toggle") c.crouchToggle = parseBool(value, c.crouchToggle);
+        else if (key == "hook_own_air") c.hookOwnAir = parseBool(value, c.hookOwnAir);
         else if (key == "hook_in_air") c.hookInAir = parseBool(value, c.hookInAir);
         else if (key == "hook_assist") c.hookAssist = parseBool(value, c.hookAssist);
         else if (key == "hide_aim_view") c.hideAimView = parseBool(value, c.hideAimView);
@@ -540,7 +544,11 @@ void steer(uint32_t p, const Config& c, double dt) {
 std::atomic<bool> g_lockHeld{false};
 std::atomic<int> g_switchDir{0};
 int g_lockScore[0x600];
+uint32_t g_ownTarget = 0, g_turnTarget = 0;
+int64_t g_turnUntil = 0;
 uint32_t g_lockOffset = 0;
+
+void pullFrame();
 
 void lockSwitchFrame() {
     const uint32_t pl = player();
@@ -584,8 +592,11 @@ void lockSwitchFrame() {
     }
     const int dir = g_switchDir.exchange(0);
     if (dir && locked) logf("[lock] switch %s requested (field %s, %u enemies)", dir > 0 ? "right" : "left", g_lockOffset ? "known" : "unknown", n);
-    if (!dir || !g_lockOffset || !locked || n < 2) return;
-    const uint32_t cur = load32(pl + g_lockOffset);
+    if (!locked) { g_turnTarget = 0; g_ownTarget = 0; }
+    if (!locked || n == 0) return;
+    // The plugin's own target: the enemy nearest the middle of the view when the lock starts, then whichever the
+    // player pushes the camera towards. The camera is then turned to it through the right stick (lockTurnStick), so
+    // the game's own lock-on, which follows where the character faces, ends up on that enemy.
     const float fx = g_camForward[0], fz = g_camForward[1];
     const float sgn = g_mapScore >= 0.0 ? 1.0f : -1.0f;
     const float rx = sgn * fz, rz = -sgn * fx;
@@ -594,23 +605,51 @@ void lockSwitchFrame() {
         const float dx = loadFloat(e + 0x70) - px, dz = loadFloat(e + 0x78) - pz;
         return std::atan2(dx * rx + dz * rz, dx * fx + dz * fz);
     };
-    float curA = 0.0f;
-    bool haveCur = false;
-    for (uint32_t i = 0; i < n; ++i) if (foes[i] == cur) { curA = angleOf(cur); haveCur = true; }
-    if (!haveCur) return;
+    auto near = [&](uint32_t e) {
+        const float dx = loadFloat(e + 0x70) - px, dz = loadFloat(e + 0x78) - pz;
+        return dx * dx + dz * dz < 1500.0f * 1500.0f;
+    };
+    bool ownAlive = false;
+    for (uint32_t i = 0; i < n; ++i) if (foes[i] == g_ownTarget && near(g_ownTarget)) ownAlive = true;
+    if (!ownAlive) {  // pick the enemy nearest the view's centre
+        g_ownTarget = 0;
+        float bestA = 1e9f;
+        for (uint32_t i = 0; i < n; ++i) {
+            if (!near(foes[i])) continue;
+            const float a = std::fabs(angleOf(foes[i]));
+            if (a < bestA) { bestA = a; g_ownTarget = foes[i]; }
+        }
+        if (g_ownTarget) logf("[lock] own target %08X", g_ownTarget);
+    }
+    if (!dir || !g_ownTarget) return;
+    const float curA = angleOf(g_ownTarget);
     uint32_t best = 0;
     float bestGap = 1e9f;
     for (uint32_t i = 0; i < n; ++i) {
-        if (foes[i] == cur) continue;
-        const float dx = loadFloat(foes[i] + 0x70) - px, dz = loadFloat(foes[i] + 0x78) - pz;
-        if (dx * dx + dz * dz > 1500.0f * 1500.0f) continue;
+        if (foes[i] == g_ownTarget || !near(foes[i])) continue;
         const float gap = (angleOf(foes[i]) - curA) * float(dir);
         if (gap > 0.02f && gap < bestGap) { bestGap = gap; best = foes[i]; }
     }
-    if (best) {
-        store32(pl + g_lockOffset, best);
-        logf("[lock] target %08X -> %08X (%s)", cur, best, dir > 0 ? "right" : "left");
-    }
+    if (!best) return;
+    logf("[lock] target %08X -> %08X (%s)", g_ownTarget, best, dir > 0 ? "right" : "left");
+    g_ownTarget = best;
+    g_turnTarget = best;
+    g_turnUntil = nowMs() + 900;
+    if (g_lockOffset) store32(pl + g_lockOffset, best);  // and the game's own field, when it was learned
+}
+
+// Right-stick value (-1..1) that turns the camera towards the chosen target after a switch; 0 when there is nothing to do.
+float lockTurnStick() {
+    if (!g_turnTarget || nowMs() > g_turnUntil) { g_turnTarget = 0; return 0.0f; }
+    const uint32_t pl = player();
+    if (!pl || !(loadFloat(g_turnTarget + 0x118C) > 0.0f)) { g_turnTarget = 0; return 0.0f; }
+    const float fx = g_camForward[0], fz = g_camForward[1];
+    const float sgn = g_mapScore >= 0.0 ? 1.0f : -1.0f;
+    const float dx = loadFloat(g_turnTarget + 0x70) - loadFloat(pl + 0x70), dz = loadFloat(g_turnTarget + 0x78) - loadFloat(pl + 0x78);
+    const float angle = std::atan2(dx * sgn * fz + dz * -sgn * fx, dx * fx + dz * fz);
+    if (std::fabs(angle) < 0.07f) { g_turnTarget = 0; return 0.0f; }
+    const float v = std::clamp(angle * 1.5f, -1.0f, 1.0f);
+    return std::fabs(v) < 0.3f ? (v < 0 ? -0.3f : 0.3f) : v;
 }
 
 void applyFrame() {
@@ -620,6 +659,7 @@ void applyFrame() {
     const double dt = g_lastFrameMs ? std::min<double>(0.1, (now - g_lastFrameMs) / 1000.0) : 0.0;
     g_lastFrameMs = now;
     if (c.lockSwitch) lockSwitchFrame();
+    pullFrame();
 
     {   // enemy posture recovers when it is not pressed
         std::lock_guard lock(g_postureMutex);
@@ -824,6 +864,58 @@ uint32_t playerState() {
     return p ? load32(p + 0x1220) : 0;
 }
 
+// ---- The plugin's own hook pull in the air ---------------------------------------------------------------
+// The game refuses to aim the hook while airborne, so the plugin pulls the player itself: it takes the hook point the
+// runtime's probe found (a wall or ledge in view), moves the player there along an accelerating line by writing
+// its position, and holds gravity off during the pull and a short hang.
+struct Pull {
+    bool active = false;
+    float from[3] = {0, 0, 0}, to[3] = {0, 0, 0};
+    int64_t t0 = 0;
+    float dur = 0.3f;
+    uint32_t gravityBits = 0;
+    bool gravityOff = false;
+} g_pull;
+constexpr uint32_t kGravityAddr = 0x8200E600;
+
+void endPull() {
+    if (g_pull.gravityOff) store32(kGravityAddr, g_pull.gravityBits);
+    g_pull.gravityOff = false;
+    g_pull.active = false;
+}
+void startAirPull() {
+    const uint32_t pl = player();
+    float pt[3];
+    if (!pl || !g_api->hookPoint || !g_api->hookPoint(pt)) { logf("[hook-own] no hook point in view (look up at a wall or ledge)"); return; }
+    const float px = loadFloat(pl + 0x70), py = loadFloat(pl + 0x74), pz = loadFloat(pl + 0x78);
+    float dx = pt[0] - px, dz = pt[2] - pz;
+    const float h = std::sqrt(dx * dx + dz * dz);
+    if (h < 40.0f) { logf("[hook-own] point too close"); return; }
+    dx /= h; dz /= h;
+    g_pull.from[0] = px; g_pull.from[1] = py; g_pull.from[2] = pz;
+    g_pull.to[0] = pt[0] - dx * 25.0f; g_pull.to[1] = pt[1] + 30.0f; g_pull.to[2] = pt[2] - dz * 25.0f;
+    const float dist = std::sqrt((g_pull.to[0] - px) * (g_pull.to[0] - px) + (g_pull.to[1] - py) * (g_pull.to[1] - py) +
+                                 (g_pull.to[2] - pz) * (g_pull.to[2] - pz));
+    g_pull.dur = std::clamp(dist / 1800.0f, 0.15f, 0.55f);
+    g_pull.t0 = nowMs();
+    g_pull.active = true;
+    if (!g_pull.gravityOff) { g_pull.gravityBits = load32(kGravityAddr); store32(kGravityAddr, 0); g_pull.gravityOff = true; }
+    logf("[hook-own] pull from (%.0f, %.0f, %.0f) to (%.0f, %.0f, %.0f) in %.2f s", px, py, pz, g_pull.to[0], g_pull.to[1], g_pull.to[2], g_pull.dur);
+}
+void pullFrame() {
+    if (!g_pull.active) return;
+    const uint32_t pl = player();
+    const double t = (nowMs() - g_pull.t0) / 1000.0;
+    const uint32_t st = pl ? load32(pl + 0x1220) : 0;
+    if (!pl || st == 36 || !(loadFloat(pl + 0x118C) > 0.0f) || t > g_pull.dur + 0.35) { endPull(); return; }
+    const float k = t >= g_pull.dur ? 1.0f : float(t / g_pull.dur) * float(t / g_pull.dur) * (3.0f - 2.0f * float(t / g_pull.dur)) * 0.5f +
+                    float(t / g_pull.dur) * 0.5f;  // eases in, then pulls hard
+    float pos[3];
+    for (int i = 0; i < 3; ++i) pos[i] = g_pull.from[i] + (g_pull.to[i] - g_pull.from[i]) * k;
+    storeFloat(pl + 0x70, pos[0]); storeFloat(pl + 0x74, pos[1]); storeFloat(pl + 0x78, pos[2]);
+    storeFloat(pl + 0xD80, pos[0]); storeFloat(pl + 0xD84, pos[1]); storeFloat(pl + 0xD88, pos[2]);
+}
+
 // The one-button hook: R3 (aim view) -> wait for a valid point -> LB -> R3 (leave). Timeline in ms from the press.
 void hookMacro(TzPad* pad, const Config& c) {
     static int phase = 0;  // 0 idle, 1 aiming, 2 firing, 3 waiting for the throw, 4 leaving
@@ -873,6 +965,10 @@ void hookMacro(TzPad* pad, const Config& c) {
     } else {
         down = (pad->buttons & bit) != 0;
         if (down) pad->buttons &= ~bit;
+    }
+    if (down && phase == 0 && player() && c.hookOwnAir) {
+        const uint32_t st0 = playerState();
+        if (st0 == 11 || st0 == 12 || st0 == 15) { startAirPull(); down = false; }  // the plugin's own pull
     }
     if (down && !prev && phase == 0 && player()) {
         const uint32_t st = playerState();
@@ -1064,6 +1160,10 @@ void filterPad(TzPad* pad) {
         rawDown = down;
         if (latched) pad->rightTrigger = 255;
         else if (suppress) pad->rightTrigger = 0;
+        if (c.lockSwitch) {
+            const float turn = lockTurnStick();
+            if (turn != 0.0f) pad->rightX = int16_t(std::clamp(turn, -1.0f, 1.0f) * 32000.0f);
+        }
     }
 }
 

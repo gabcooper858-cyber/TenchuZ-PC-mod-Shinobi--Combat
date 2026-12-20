@@ -80,6 +80,7 @@ void loadAll() {
     api.log = &apiLog;
     api.traceEnabled = &apiTrace;
     api.cheatEnabled = &apiCheatEnabled;
+    api.hookPoint = &plugins::probedHookPoint;
     g_modsDir = host::modsDirectory().string();
     api.modsDirUtf8 = g_modsDir.c_str();
 
