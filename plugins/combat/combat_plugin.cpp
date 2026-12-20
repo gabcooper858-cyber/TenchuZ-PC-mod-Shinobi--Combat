@@ -211,7 +211,7 @@ crouch_toggle = true
 ; up. A ring appears on screen while a hook point is available.
 hook_assist = true
 ; Experimental: aim the hook while jumping or falling (the log shows [hook-air] lines to tune it).
-hook_own_air = true
+hook_own_air = true   ; ground and air: the plugin pulls you itself; hold the button when the pull ends to be flung
 ; Animations of the air pull: motion numbers of player.m (281 throw, 282 pull; -1 = none). Try others if they look wrong.
 hook_motion_throw = 281
 hook_motion_pull = 282
@@ -504,6 +504,8 @@ void noteInput(uint8_t leftTrigger) {
 // mirror +0xD80). Which way the stick's X goes in world space is not known up front, so it is learnt
 // from the first runs on the ground: the mapping whose prediction matches how the player actually moved wins.
 float g_stickX = 0.0f, g_stickY = 0.0f;   // left stick, -1..1 (up = +Y), as the game sees it
+std::atomic<bool> g_pullActive{false};
+std::atomic<bool> g_hookBtnHeld{false};
 float g_camForward[2] = {0.0f, 1.0f};     // camera forward on the ground plane
 double g_mapScore = 0.0;                  // > 0: right = (fz, -fx); < 0: right = (-fz, fx)
 float g_lastPos[2] = {0.0f, 0.0f};
@@ -704,7 +706,7 @@ void applyFrame() {
 
     const uint32_t p = player();
     if (!p) return;
-    steer(p, c, dt);
+    if (!g_pullActive.load()) steer(p, c, dt);
     float gauge = loadFloat(p + kGauge);
     g_playerGaugeBefore = gauge;
     // Posture recovers while you are not holding guard (the game's own recovery stays).
@@ -871,70 +873,134 @@ uint32_t playerState() {
     return p ? load32(p + 0x1220) : 0;
 }
 
-// ---- The plugin's own hook pull in the air ---------------------------------------------------------------
-// The game refuses to aim the hook while airborne, so the plugin pulls the player itself: it takes the hook point the
-// runtime's probe found (a wall or ledge in view), moves the player there along an accelerating line by writing
-// its position, and holds gravity off during the pull and a short hang.
+// ---- The plugin's own hook pull (ground and air) -------------------------------------------------------
+// The game's own hook needs its aim state, which it refuses in the air and which fought the macro on the ground. The
+// plugin pulls the player itself: it takes the hook point the runtime's probe found (a wall or ledge in view), turns the
+// character toward it (the left stick is driven toward the point), plays the hook motions, moves the player there along
+// an accelerating line by writing its position, and holds gravity off during the pull and a short hang. Holding the hook
+// button when the pull ends flings the player off in the direction of the left stick (or the camera).
+enum PullPhase { PullWindup, PullFly, PullHang, PullLaunch };
 struct Pull {
     bool active = false;
+    int phase = PullWindup;
     float from[3] = {0, 0, 0}, to[3] = {0, 0, 0};
-    int64_t t0 = 0;
-    float dur = 0.3f;
+    float dir[2] = {0, 1};  // ground-plane direction the character should face
+    int64_t t0 = 0;         // start of the current phase
+    float dur = 0.3f;       // length of the fly / launch phase
     uint32_t gravityBits = 0;
     bool gravityOff = false;
     uint32_t prevMotion = 0xFFFFFFFF;
+    uint32_t startState = 0;
     bool pullMotionPlayed = false;
 } g_pull;
 constexpr uint32_t kGravityAddr = 0x8200E600;
+constexpr float kWindupSec = 0.16f;
+constexpr float kHangSec = 0.22f;
 
 void endPull() {
-    {   // back to the animation the jump or fall was playing
-        const uint32_t pl = player();
-        if (g_api->playMotion && g_pull.active && pl && g_pull.prevMotion < 1000 && config().hookMotionThrow >= 0) {
-            const uint32_t st = load32(pl + 0x1220);
-            if (st == 11 || st == 12 || st == 15) g_api->playMotion(int(g_pull.prevMotion));
-        }
+    const uint32_t pl = player();
+    if (g_api->playMotion && g_pull.active && pl && g_pull.prevMotion < 1000 && config().hookMotionThrow >= 0) {
+        const uint32_t st = load32(pl + 0x1220);
+        if (st == 11 || st == 12 || st == 15) g_api->playMotion(int(g_pull.prevMotion));  // back to the jump/fall animation
     }
     if (g_pull.gravityOff) store32(kGravityAddr, g_pull.gravityBits);
     g_pull.gravityOff = false;
     g_pull.active = false;
+    g_pullActive.store(false);
 }
-void startAirPull() {
+
+void startPull() {
     const uint32_t pl = player();
+    if (!pl || g_pull.active) return;
     float pt[3];
-    if (!pl || !g_api->hookPoint || !g_api->hookPoint(pt)) { logf("[hook-own] no hook point in view (look up at a wall or ledge)"); return; }
+    if (!g_api->hookPoint || !g_api->hookPoint(pt)) { logf("[hook-own] no hook point in view (look up at a wall or ledge)"); return; }
     const float px = loadFloat(pl + 0x70), py = loadFloat(pl + 0x74), pz = loadFloat(pl + 0x78);
     float dx = pt[0] - px, dz = pt[2] - pz;
     const float h = std::sqrt(dx * dx + dz * dz);
     if (h < 40.0f) { logf("[hook-own] point too close"); return; }
     dx /= h; dz /= h;
     g_pull.from[0] = px; g_pull.from[1] = py; g_pull.from[2] = pz;
-    g_pull.to[0] = pt[0] - dx * 25.0f; g_pull.to[1] = pt[1] + 30.0f; g_pull.to[2] = pt[2] - dz * 25.0f;
+    g_pull.to[0] = pt[0] - dx * 20.0f; g_pull.to[1] = pt[1] + 45.0f; g_pull.to[2] = pt[2] - dz * 20.0f;
+    g_pull.dir[0] = dx; g_pull.dir[1] = dz;
     const float dist = std::sqrt((g_pull.to[0] - px) * (g_pull.to[0] - px) + (g_pull.to[1] - py) * (g_pull.to[1] - py) +
                                  (g_pull.to[2] - pz) * (g_pull.to[2] - pz));
     g_pull.dur = std::clamp(dist / 1800.0f, 0.15f, 0.55f);
+    g_pull.phase = PullWindup;
     g_pull.t0 = nowMs();
     g_pull.active = true;
+    g_pullActive.store(true);
     g_pull.pullMotionPlayed = false;
+    g_pull.startState = load32(pl + 0x1220);
     g_pull.prevMotion = load32(pl + 0xE34);
+    const bool air = g_pull.startState == 11 || g_pull.startState == 12 || g_pull.startState == 15;
+    if (!air && g_api->setState) g_api->setState(15);  // from the ground: the falling state, so the ground does not hold the player
     if (g_api->playMotion && config().hookMotionThrow >= 0) g_api->playMotion(config().hookMotionThrow);
-    if (!g_pull.gravityOff) { g_pull.gravityBits = load32(kGravityAddr); store32(kGravityAddr, 0); g_pull.gravityOff = true; }
-    logf("[hook-own] pull from (%.0f, %.0f, %.0f) to (%.0f, %.0f, %.0f) in %.2f s", px, py, pz, g_pull.to[0], g_pull.to[1], g_pull.to[2], g_pull.dur);
+    g_pull.gravityBits = load32(kGravityAddr);
+    store32(kGravityAddr, 0);
+    g_pull.gravityOff = true;
+    logf("[hook-own] %s pull from (%.0f, %.0f, %.0f) to (%.0f, %.0f, %.0f) in %.2f s", air ? "air" : "ground", px, py, pz, g_pull.to[0],
+         g_pull.to[1], g_pull.to[2], g_pull.dur);
 }
+
+// Left-stick direction (camera relative) that makes the character face the ground-plane direction (dx, dz).
+void faceStick(float dx, float dz, TzPad* pad) {
+    const float fx = g_camForward[0], fz = g_camForward[1];
+    const float sgn = g_mapScore >= 0.0 ? 1.0f : -1.0f;
+    const float sy = dx * fx + dz * fz;
+    const float sx = dx * sgn * fz + dz * -sgn * fx;
+    pad->leftX = int16_t(std::clamp(sx, -1.0f, 1.0f) * 32000.0f);
+    pad->leftY = int16_t(std::clamp(sy, -1.0f, 1.0f) * 32000.0f);
+}
+
 void pullFrame() {
     if (!g_pull.active) return;
     const uint32_t pl = player();
-    const double t = (nowMs() - g_pull.t0) / 1000.0;
+    const int64_t now = nowMs();
+    const double t = (now - g_pull.t0) / 1000.0;
     const uint32_t st = pl ? load32(pl + 0x1220) : 0;
-    if (!pl || st == 36 || !(loadFloat(pl + 0x118C) > 0.0f) || t > g_pull.dur + 0.35) { endPull(); return; }
-    if (!g_pull.pullMotionPlayed && t >= g_pull.dur * 0.35 && g_api->playMotion && config().hookMotionPull >= 0) {
-        g_pull.pullMotionPlayed = true;
-        g_api->playMotion(config().hookMotionPull);
-    }
-    const float k = t >= g_pull.dur ? 1.0f : float(t / g_pull.dur) * float(t / g_pull.dur) * (3.0f - 2.0f * float(t / g_pull.dur)) * 0.5f +
-                    float(t / g_pull.dur) * 0.5f;  // eases in, then pulls hard
+    if (!pl || st == 36 || !(loadFloat(pl + 0x118C) > 0.0f) || now - g_pull.t0 > 2000) { endPull(); return; }
     float pos[3];
-    for (int i = 0; i < 3; ++i) pos[i] = g_pull.from[i] + (g_pull.to[i] - g_pull.from[i]) * k;
+    if (g_pull.phase == PullWindup) {  // hold still, face the point, throw
+        for (int i = 0; i < 3; ++i) pos[i] = g_pull.from[i];
+        if (t >= kWindupSec) { g_pull.phase = PullFly; g_pull.t0 = now; }
+    } else if (g_pull.phase == PullFly) {
+        if (!g_pull.pullMotionPlayed && t >= g_pull.dur * 0.2 && g_api->playMotion && config().hookMotionPull >= 0) {
+            g_pull.pullMotionPlayed = true;
+            g_api->playMotion(config().hookMotionPull);
+        }
+        const float u = std::min(1.0f, float(t / g_pull.dur));
+        const float k = (u * u * (3.0f - 2.0f * u)) * 0.5f + u * 0.5f;  // eases in, then pulls hard
+        for (int i = 0; i < 3; ++i) pos[i] = g_pull.from[i] + (g_pull.to[i] - g_pull.from[i]) * k;
+        if (u >= 1.0f) {
+            g_pull.phase = PullHang;
+            g_pull.t0 = now;
+            for (int i = 0; i < 3; ++i) g_pull.from[i] = g_pull.to[i];
+        }
+    } else if (g_pull.phase == PullHang) {
+        for (int i = 0; i < 3; ++i) pos[i] = g_pull.to[i];
+        // The button still held: fling off to the side the stick (or the camera) points to.
+        if (g_hookBtnHeld.load() && t >= 0.06) {
+            float lx = g_stickX, ly = g_stickY;
+            if (std::sqrt(lx * lx + ly * ly) < 0.3f) { lx = 0.0f; ly = 1.0f; }
+            const float fx = g_camForward[0], fz = g_camForward[1];
+            const float sgn = g_mapScore >= 0.0 ? 1.0f : -1.0f;
+            float dx = ly * fx + lx * sgn * fz, dz = ly * fz + lx * -sgn * fx;  // the stick turned into a world direction
+            const float n = std::sqrt(dx * dx + dz * dz);
+            if (n > 0.01f) { dx /= n; dz /= n; } else { dx = fx; dz = fz; }
+            g_pull.dir[0] = dx; g_pull.dir[1] = dz;
+            g_pull.from[0] = pos[0]; g_pull.from[1] = pos[1]; g_pull.from[2] = pos[2];
+            g_pull.to[0] = pos[0] + dx * 750.0f; g_pull.to[1] = pos[1] + 120.0f; g_pull.to[2] = pos[2] + dz * 750.0f;
+            g_pull.dur = 0.5f;
+            g_pull.phase = PullLaunch;
+            g_pull.t0 = now;
+            logf("[hook-own] fling toward (%.2f, %.2f)", dx, dz);
+        } else if (t >= kHangSec) { endPull(); return; }
+    } else {  // PullLaunch: an arc away from the point, gravity still held off
+        const float u = std::min(1.0f, float(t / g_pull.dur));
+        for (int i = 0; i < 3; ++i) pos[i] = g_pull.from[i] + (g_pull.to[i] - g_pull.from[i]) * u;
+        pos[1] += 140.0f * std::sin(3.14159265f * u);  // the arc
+        if (u >= 1.0f) { endPull(); return; }
+    }
     storeFloat(pl + 0x70, pos[0]); storeFloat(pl + 0x74, pos[1]); storeFloat(pl + 0x78, pos[2]);
     storeFloat(pl + 0xD80, pos[0]); storeFloat(pl + 0xD84, pos[1]); storeFloat(pl + 0xD88, pos[2]);
 }
@@ -957,6 +1023,7 @@ void hookMacro(TzPad* pad, const Config& c) {
         static int st = Idle;
         static int64_t tMark = 0;
         const bool lb = (pad->buttons & 0x0100) != 0;
+        g_hookBtnHeld.store(lb);
         down = false;
         if (g_firstPerson || phase != 0) { if (st != Hooked) st = Idle; }
         switch (st) {
@@ -989,10 +1056,7 @@ void hookMacro(TzPad* pad, const Config& c) {
         down = (pad->buttons & bit) != 0;
         if (down) pad->buttons &= ~bit;
     }
-    if (down && phase == 0 && player() && c.hookOwnAir) {
-        const uint32_t st0 = playerState();
-        if (st0 == 11 || st0 == 12 || st0 == 15) { startAirPull(); down = false; }  // the plugin's own pull
-    }
+    if (down && phase == 0 && player() && c.hookOwnAir) { startPull(); down = false; }  // the plugin's own pull, ground and air
     if (down && !prev && phase == 0 && player()) {
         const uint32_t st = playerState();
         g_hookHideView = true;  // third-person view on the ground and in the air
@@ -1147,6 +1211,7 @@ void filterPad(TzPad* pad) {
     }
 
     hookMacro(pad, c);
+    if (g_pullActive.load() && g_pull.phase != PullHang) faceStick(g_pull.dir[0], g_pull.dir[1], pad);
 
     // Block on LT alone.
     static int64_t ltDownAt = 0;

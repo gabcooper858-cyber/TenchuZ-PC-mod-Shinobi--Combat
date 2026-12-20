@@ -37,6 +37,8 @@ typedef struct TzPluginApi {
     // Plays a motion (animation) of the player: the id is an index of player.m (the game's own call, sub_822CBAF8). Runs at the
     // next camera copy of the frame. Returns 1 when queued.
     int (*playMotion)(int motion);
+    // Sets the player's action state (the game's sub_822CAA18, e.g. 15 = falling). Queued like playMotion.
+    int (*setState)(int state);
 } TzPluginApi;
 
 typedef struct TzPostureEnemy { float x, y, z, fill, maxLife; } TzPostureEnemy;

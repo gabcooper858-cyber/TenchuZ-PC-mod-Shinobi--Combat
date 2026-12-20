@@ -390,8 +390,14 @@ namespace {
 float g_probePoint[3];
 std::atomic<int64_t> g_probeAtMs{0};
 std::atomic<int> g_motionRequest{-1};
+std::atomic<int> g_stateRequest{-1};
 }  // namespace
 namespace tz::plugins {
+int requestState(int state) {
+    if (state < 0 || state > 60) return 0;
+    g_stateRequest.store(state);
+    return 1;
+}
 int requestMotion(int motion) {
     if (motion < 0 || motion > 2000) return 0;
     g_motionRequest.store(motion);
@@ -499,6 +505,18 @@ TZ_OVERRIDE(823E1328) {
             g_haveShownCamera = true;
             hookAssistProbe(ctx, base);
             {   // A motion the plugin asked for: the game's own animation call, made on the game's thread.
+                const int newState = g_stateRequest.exchange(-1);
+                if (newState >= 0) {
+                    const uint32_t player = load32(0x82B58A58);
+                    PPCFunc* setState = player ? PPC_LOOKUP_FUNC(base, 0x822CAA18) : nullptr;
+                    if (setState) {
+                        PPCContext call = ctx;
+                        call.r1.u64 = (call.r1.u64 - 0x200) & ~uint64_t(15);
+                        call.r3.u64 = player;
+                        call.r4.u64 = uint64_t(newState);
+                        setState(call, base);
+                    }
+                }
                 const int motion = g_motionRequest.exchange(-1);
                 const uint32_t pl = motion >= 0 ? load32(0x82B58A58) : 0;
                 PPCFunc* play = pl ? PPC_LOOKUP_FUNC(base, 0x822CBAF8) : nullptr;
@@ -511,6 +529,12 @@ TZ_OVERRIDE(823E1328) {
                     call.r6.u64 = 0;
                     call.r7.u64 = 0;
                     call.r8.u64 = 0;
+                    {   // which player.m motion that logical id is for this equipment set (for authoring animations)
+                        const uint32_t set = load32(pl + 0xE1C) & 0xFFFF;  // halfword at +0xE1E
+                        const uint32_t table = load32(pl + 0x1240);
+                        const uint32_t entry = load32(table + (uint32_t(motion) * 2 + set) * 4);
+                        logf("[motion] logical %d -> player.m motion %u (second %u), set %u", motion, entry >> 16, entry & 0xFFFF, set);
+                    }
                     call.f1.f64 = 2.0;  // the blend the hook's own code passes
                     play(call, base);
                 }

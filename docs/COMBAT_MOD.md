@@ -157,3 +157,15 @@ Written without the game disc, so it was only syntax-checked. Things to verify f
   (the step after it); the jump/fall motion is restored at the end. Both numbers are `hook_motion_throw` and
   `hook_motion_pull` in combat.ini (-1 = none); they come from reading the game's hook code, not from seeing the
   animation, so try neighbours (283, 284, 0x11A..0x11C = 282..284) if they look wrong.
+
+## v23
+- The plugin's own pull now also drives the ground hook (`hook_own_air = true` covers both; the game's macro is bypassed).
+  Phases: windup (0.16 s: the left stick is driven toward the point so the character faces it, throw motion plays) ->
+  fly (accelerating, 0.15-0.55 s, pull motion) -> hang (0.22 s). From the ground the player is first put in the
+  falling state (sub_822CAA18) so the floor does not hold it.
+- Facing fix: the old pull moved the player without turning it, so a sideways player flew sideways. The stick drive
+  turns the character to the target before and during the pull.
+- Fling (the old "flies the other way" bug, kept as a mechanic): holding the hook button until the pull ends flings
+  the player 750 units in the direction of the left stick (the camera forward without stick) on an arc.
+- `[motion]` log lines say which player.m motion the logical ids 281/282 map to, the starting point for authoring a
+  new animation file.

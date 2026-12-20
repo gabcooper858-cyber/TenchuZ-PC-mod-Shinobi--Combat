@@ -82,6 +82,7 @@ void loadAll() {
     api.cheatEnabled = &apiCheatEnabled;
     api.hookPoint = &plugins::probedHookPoint;
     api.playMotion = &plugins::requestMotion;
+    api.setState = &plugins::requestState;
     g_modsDir = host::modsDirectory().string();
     api.modsDirUtf8 = g_modsDir.c_str();
 
