@@ -112,3 +112,13 @@ Written without the game disc, so it was only syntax-checked. Things to verify f
 - `hook_in_air = true` (experimental): while jumping or falling, the one-button hook writes the current state into
   player+0x12C4 (the "state that can aim" the game keeps) and logs `[hook-air]` lines with the aim flags. If the hook
   still does not start in the air, send those lines.
+
+## v18
+- Shuriken and other aimed items: the hook assist only acts while the hook macro (double-tap LB) runs, and the
+  probe that draws the marker restores the hook point it writes, so other items no longer snap to a reticle.
+- Hook in the air uses the third-person view as on the ground.
+- Posture bars: the enemy's bar floats above its head (smaller with distance, narrower for weaker enemies, scaled
+  by its base life); yours is a small bar at the bottom.
+- Lock-on target switch (`lock_switch = true`): while locked with RT, flick the right stick left or right. The plugin
+  learns which player field holds the target (`[lock] target field learned` in TenchuZ.log); send the log if it
+  never appears.

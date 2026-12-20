@@ -147,6 +147,12 @@ int postureHud(float* player, float* enemy) {
         if (p.postureHud) flags |= p.postureHud(player, enemy);
     return flags;
 }
+int postureEnemies(TzPostureEnemy* out, int max) {
+    int n = 0;
+    for (const auto& p : all())
+        if (p.postureEnemies && n < max) n += p.postureEnemies(out + n, max - n);
+    return n;
+}
 int hookPhase() {
     for (const auto& p : all())
         if (p.hookPhase) if (int v = p.hookPhase()) return v;

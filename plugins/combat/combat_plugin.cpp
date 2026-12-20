@@ -61,6 +61,7 @@ struct Config {
     float enemyPostureRegen = 12.0f;     // posture an enemy recovers per second after 2.5 s without being pressed
     int deflectChainMs = 700;           // after a deflect, further blocked hits this soon (combos, a second enemy) deflect too
     float wideGuard = 0.4f;             // while guarding, hits that get past the block do this much less damage
+    bool lockSwitch = true;             // flick the right stick while locked on (RT) to change target
     bool postureBar = true;             // posture bars on the screen (yours and your enemy's)
     std::string wallButton = "y";       // wall hug (the game: click LS) on one button; the roll then keeps RB + A
     float deflectGaugeGain = 12.0f;     // gauge restored by a successful deflect (of 100)
@@ -130,6 +131,9 @@ deflect_chain_ms = 700
 wide_guard = 0.4
 ; Posture bars: yours at the bottom, your enemy's (the last one you fought) at the top.
 posture_bar = true
+; Lock-on target switch: with RT locked, flick the right stick left or right. The plugin learns which player field
+; holds the target (see TenchuZ.log: [lock]).
+lock_switch = true
 ; Posture an enemy gains when you deflect, and when it blocks or takes your hits (see posture_on_hit_enemies).
 ; When it fills (100) the enemy loses this share of its life (a posture break). It recovers on its own.
 deflect_posture_damage = 28
@@ -253,6 +257,7 @@ void load() {
         else if (key == "posture_break_damage") c.postureBreakDamage = parseFloat(value, c.postureBreakDamage);
         else if (key == "enemy_posture_regen") c.enemyPostureRegen = parseFloat(value, c.enemyPostureRegen);
         else if (key == "wide_guard") c.wideGuard = parseFloat(value, c.wideGuard);
+        else if (key == "lock_switch") c.lockSwitch = parseBool(value, c.lockSwitch);
         else if (key == "posture_bar") c.postureBar = parseBool(value, c.postureBar);
         else if (key == "wall_button") c.wallButton = value;
         else if (key == "deflect_gauge_gain") c.deflectGaugeGain = parseFloat(value, c.deflectGaugeGain);
@@ -529,12 +534,78 @@ void steer(uint32_t p, const Config& c, double dt) {
     storeFloat(p + 0xD88, loadFloat(p + 0xD88) + dz);
 }
 
+// ---- Lock-on target switching ----------------------------------------------------------------------------
+// The field of the player object that holds the locked target is unknown, so it is learned: while RT is held a
+// field that keeps pointing at an enemy (and is not an enemy pointer when RT is up) scores up.
+std::atomic<bool> g_lockHeld{false};
+std::atomic<int> g_switchDir{0};
+int g_lockScore[0x600];
+uint32_t g_lockOffset = 0;
+
+void lockSwitchFrame() {
+    const uint32_t pl = player();
+    if (!pl) return;
+    const uint32_t count = std::min<uint32_t>(load32(0x82B58E6C), 64);
+    uint32_t foes[64];
+    uint32_t n = 0;
+    for (uint32_t i = 0; i < count; ++i) {
+        const uint32_t e = load32(0x82B57930 + 4 * i);
+        if (e && e != pl && loadFloat(e + 0x118C) > 0.0f) foes[n++] = e;
+    }
+    const bool locked = g_lockHeld.load();
+    static uint32_t frame = 0;
+    if (!g_lockOffset && ++frame % 2 == 0 && n > 0) {
+        for (uint32_t k = 0x100 / 4; k < 0x600; ++k) {
+            const uint32_t v = load32(pl + 4 * k);
+            bool isFoe = false;
+            for (uint32_t i = 0; i < n; ++i) if (foes[i] == v) { isFoe = true; break; }
+            int& sc = g_lockScore[k];
+            if (locked) sc += isFoe ? 1 : -1; else sc += isFoe ? -4 : 0;
+            sc = std::clamp(sc, -400, 400);
+            if (sc >= 90) {
+                g_lockOffset = 4 * k;
+                logf("[lock] target field learned at player+0x%X", g_lockOffset);
+                break;
+            }
+        }
+    }
+    const int dir = g_switchDir.exchange(0);
+    if (!dir || !g_lockOffset || !locked || n < 2) return;
+    const uint32_t cur = load32(pl + g_lockOffset);
+    const float fx = g_camForward[0], fz = g_camForward[1];
+    const float sgn = g_mapScore >= 0.0 ? 1.0f : -1.0f;
+    const float rx = sgn * fz, rz = -sgn * fx;
+    const float px = loadFloat(pl + 0x70), pz = loadFloat(pl + 0x78);
+    auto angleOf = [&](uint32_t e) {
+        const float dx = loadFloat(e + 0x70) - px, dz = loadFloat(e + 0x78) - pz;
+        return std::atan2(dx * rx + dz * rz, dx * fx + dz * fz);
+    };
+    float curA = 0.0f;
+    bool haveCur = false;
+    for (uint32_t i = 0; i < n; ++i) if (foes[i] == cur) { curA = angleOf(cur); haveCur = true; }
+    if (!haveCur) return;
+    uint32_t best = 0;
+    float bestGap = 1e9f;
+    for (uint32_t i = 0; i < n; ++i) {
+        if (foes[i] == cur) continue;
+        const float dx = loadFloat(foes[i] + 0x70) - px, dz = loadFloat(foes[i] + 0x78) - pz;
+        if (dx * dx + dz * dz > 1500.0f * 1500.0f) continue;
+        const float gap = (angleOf(foes[i]) - curA) * float(dir);
+        if (gap > 0.02f && gap < bestGap) { bestGap = gap; best = foes[i]; }
+    }
+    if (best) {
+        store32(pl + g_lockOffset, best);
+        logf("[lock] target %08X -> %08X (%s)", cur, best, dir > 0 ? "right" : "left");
+    }
+}
+
 void applyFrame() {
     const Config& c = config();
     if (!c.enabled) return;
     const int64_t now = nowMs();
     const double dt = g_lastFrameMs ? std::min<double>(0.1, (now - g_lastFrameMs) / 1000.0) : 0.0;
     g_lastFrameMs = now;
+    if (c.lockSwitch) lockSwitchFrame();
 
     {   // enemy posture recovers when it is not pressed
         std::lock_guard lock(g_postureMutex);
@@ -768,13 +839,13 @@ void hookMacro(TzPad* pad, const Config& c) {
     }
     if (down && !prev && phase == 0 && player()) {
         const uint32_t st = playerState();
-        g_hookHideView = !(st == 11 || st == 12 || st == 15);  // in the air the aim view is left visible (and its limits show)
-        if (!g_hookHideView) logf("hook started in the air (state %u): aim view left visible", st);
+        g_hookHideView = true;  // third-person view on the ground and in the air
+        if (st == 11 || st == 12 || st == 15) logf("hook started in the air (state %u)", st);
         phase = 1;
         t0 = tPhase = now;
     }
     prev = down;
-    if (phase >= 1 && phase <= 3 && !g_hookHideView && c.hookInAir) {
+    if (phase >= 1 && phase <= 3 && c.hookInAir) {
         // In the air the game does not register the state as one that can aim. The state that may aim is kept in
         // player+0x12C4 (the game fills it from its action states); it is set here to the current state.
         const uint32_t pl = player();
@@ -837,6 +908,21 @@ int postureHud(float* player, float* enemy) {
         flags |= 2;
     }
     return flags;
+}
+// Enemies with a recently changed posture: the head position (feet + 190 up), fill and base life.
+int postureEnemies(TzPostureEnemy* out, int max) {
+    const Config& c = config();
+    if (!c.enabled || !c.postureBar) return 0;
+    int n = 0;
+    const int64_t t = nowMs();
+    std::lock_guard lock(g_postureMutex);
+    for (const auto& [e, post] : g_enemyPosture) {
+        if (n >= max) break;
+        if (t - post.changedAt > 6000 || post.value <= 0.5f || !(loadFloat(e + 0x118C) > 0.0f)) continue;
+        out[n++] = TzPostureEnemy{loadFloat(e + 0x70), loadFloat(e + 0x74) + 190.0f, loadFloat(e + 0x78),
+                                  std::clamp(post.value / 100.0f, 0.0f, 1.0f), loadFloat(e + 0x1188)};
+    }
+    return n;
 }
 int hookPhaseNow() { return g_hookPhase; }
 int rightSign() {
@@ -907,6 +993,14 @@ void filterPad(TzPad* pad) {
     if (c.lockOnLatch) {
         static bool rawDown = false, latched = false, suppress = false;
         const bool down = pad->rightTrigger > 30;
+        if (c.lockSwitch) {
+            static bool flicked = false;
+            g_lockHeld.store(latched || down);
+            if (latched || down) {
+                if (std::abs(int(pad->rightX)) > 24000 && !flicked) { g_switchDir.store(pad->rightX > 0 ? 1 : -1); flicked = true; }
+                if (std::abs(int(pad->rightX)) < 12000) flicked = false;
+            }
+        }
         if (down && !rawDown) {
             latched = !latched;
             suppress = !latched;  // toggled off: no trigger until the finger is up
@@ -955,5 +1049,6 @@ TZ_EXPORT int TzPluginInit(const TzPluginApi* api, TzPluginHooks* hooks) {
     hooks->rightSign = &rightSign;
     hooks->hookPhase = &hookPhaseNow;
     hooks->postureHud = &postureHud;
+    hooks->postureEnemies = &postureEnemies;
     return 0;
 }

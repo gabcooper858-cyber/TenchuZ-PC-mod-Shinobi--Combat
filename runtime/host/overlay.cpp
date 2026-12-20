@@ -813,10 +813,22 @@ void drawPostureBar(float centerX, float y, float halfWidth, float height, float
 void drawPostureBars() {
     float player = 0, enemy = 0;
     const int flags = tz::plugins::postureHud(&player, &enemy);
-    if (!flags) return;
     const ImGuiIO& io = ImGui::GetIO();
-    if (flags & 2) drawPostureBar(io.DisplaySize.x * 0.5f, io.DisplaySize.y * 0.06f, io.DisplaySize.x * 0.17f, io.DisplaySize.y * 0.012f, enemy);
-    if (flags & 1) drawPostureBar(io.DisplaySize.x * 0.5f, io.DisplaySize.y * 0.90f, io.DisplaySize.x * 0.12f, io.DisplaySize.y * 0.010f, player);
+    if (flags & 1) drawPostureBar(io.DisplaySize.x * 0.5f, io.DisplaySize.y * 0.92f, io.DisplaySize.x * 0.07f, io.DisplaySize.y * 0.007f, player);
+    // Enemy bars: above each head, narrower for weaker enemies (base life), and smaller with distance.
+    ::TzPostureEnemy list[8];
+    const int n = tz::plugins::postureEnemies(list, 8);
+    const float k = io.DisplaySize.y * 0.5f / 0.4452869f;
+    for (int i = 0; i < n; ++i) {
+        float tx = 0, ty = 0;
+        const float head[3] = {list[i].x, list[i].y, list[i].z};
+        if (!tz::plugins::projectWorldPoint(head, tx, ty)) continue;
+        const float cx = io.DisplaySize.x * 0.5f + tx * k, cy = io.DisplaySize.y * 0.5f - ty * k;
+        if (cx < 0 || cx > io.DisplaySize.x || cy < 0 || cy > io.DisplaySize.y) continue;
+        const float life = std::clamp(list[i].maxLife, 50.0f, 600.0f);
+        const float half = io.DisplaySize.y * (0.018f + 0.00006f * life);  // 50 -> 2.1%, 600 -> 5.4% of the height
+        drawPostureBar(cx, cy, half, io.DisplaySize.y * 0.005f, list[i].fill);
+    }
 }
 
 // Grappling hook available: a small ring and diamond above the middle of the screen.

@@ -34,6 +34,8 @@ typedef struct TzPluginApi {
     const char* modsDirUtf8;                        // the mods folder (next to TenchuZ.ini)
 } TzPluginApi;
 
+typedef struct TzPostureEnemy { float x, y, z, fill, maxLife; } TzPostureEnemy;
+
 typedef struct TzPluginHooks {
     uint32_t version;  // set to TZ_PLUGIN_API_VERSION
     uint32_t size;     // set to sizeof(TzPluginHooks)
@@ -71,6 +73,9 @@ typedef struct TzPluginHooks {
     int (*postureHud)(float* player, float* enemy);
     // The one-button hook's phase: 0 idle, 1 aiming, 2 firing, 3 waiting for the throw, 4 leaving.
     int (*hookPhase)(void);
+    // Enemies whose posture bar should be drawn above their heads (world position of the head, fill 0..1, base life).
+    // Returns how many entries were written (at most max). (Added in a later release.)
+    int (*postureEnemies)(TzPostureEnemy* out, int max);
 } TzPluginHooks;
 
 #ifdef __cplusplus

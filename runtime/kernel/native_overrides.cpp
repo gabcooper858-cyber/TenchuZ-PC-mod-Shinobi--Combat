@@ -348,7 +348,8 @@ bool hookFan(PPCContext& ctx, uint8_t* base, uint32_t player, PPCFunc* verdict, 
 }  // namespace
 
 TZ_OVERRIDE(82363860) {
-    if (!plugins::hookAssist() || g_inHookProbe.load(std::memory_order_relaxed)) {
+    // The fan only runs while the hook macro is active; other aimed items (shurikens...) keep the game's own verdict.
+    if (!plugins::hookAssist() || plugins::hookPhase() == 0 || g_inHookProbe.load(std::memory_order_relaxed)) {
         __imp__sub_82363860(ctx, base);
         return;
     }
@@ -385,6 +386,10 @@ static bool projectHookPoint(const float* point, float& tx, float& ty) {
     return true;
 }
 
+namespace tz::plugins {
+bool projectWorldPoint(const float* point, float& tx, float& ty) { return projectHookPoint(point, tx, ty); }
+}  // namespace tz::plugins
+
 // Once per frame (from the camera copy): is a hook point available? Drives the on-screen marker. The search runs every
 // fourth frame; the marker follows the found point on every frame.
 void hookAssistProbe(PPCContext& ctx, uint8_t* base) {
@@ -406,11 +411,17 @@ void hookAssistProbe(PPCContext& ctx, uint8_t* base) {
             const bool hooking = state >= 32 && state <= 35;  // thrown, zipping, hanging, letting go
             const bool alive = loadFloat(player + 0x118C) > 0.0f;
             if (!hooking && alive && state != 36) {  // not while swimming either
+                // The verdict writes the hook point into the player; a stale point would make any aimed item snap to
+                // it, so the fields are saved and restored around the probe.
+                uint32_t saveA[4], saveB[4];
+                for (int i = 0; i < 4; ++i) { saveA[i] = load32(player + 4416 + 4 * i); saveB[i] = load32(player + 5200 + 4 * i); }
                 g_inHookProbe.store(true, std::memory_order_relaxed);
                 PPCContext probe = ctx;
                 available = hookFan(probe, base, player, &__imp__sub_82363860, false);
                 g_inHookProbe.store(false, std::memory_order_relaxed);
                 if (available) for (int i = 0; i < 3; ++i) point[i] = loadFloat(player + 4416 + 4 * i);
+                if (plugins::hookPhase() == 0)
+                    for (int i = 0; i < 4; ++i) { store32(player + 4416 + 4 * i, saveA[i]); store32(player + 5200 + 4 * i, saveB[i]); }
             }
         }
         changed = available != shown;
