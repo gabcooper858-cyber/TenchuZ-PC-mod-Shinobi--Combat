@@ -148,3 +148,12 @@ Written without the game disc, so it was only syntax-checked. Things to verify f
   Pushing the right stick to a side picks the next enemy that way and the plugin turns the camera to it by driving the
   right stick, so the character faces it and the game's lock-on follows. If the camera turns the wrong way, the game's
   right-stick X is inverted: tell me. Log lines: `[lock] own target`, `[lock] target A -> B`, `[hook-own] pull ...`.
+
+## v22
+- Lock-on switch: it only ran with `lock_on_latch` on (the default is off), which is why the log had no `[lock]` lines.
+  Now RT held = locked, always.
+- Air pull animation: the runtime can play a motion of player.m with the game's own call (sub_822CBAF8, on the game's
+  thread, TzPluginApi::playMotion). The pull plays motion 281 (what the hook's throw step plays) and 282 halfway
+  (the step after it); the jump/fall motion is restored at the end. Both numbers are `hook_motion_throw` and
+  `hook_motion_pull` in combat.ini (-1 = none); they come from reading the game's hook code, not from seeing the
+  animation, so try neighbours (283, 284, 0x11A..0x11C = 282..284) if they look wrong.

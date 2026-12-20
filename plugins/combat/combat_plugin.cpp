@@ -88,6 +88,8 @@ struct Config {
     int rollMs = 170;
     std::string hookButton = "lb2";  // one-button hook: enters the aim view, fires if a point is valid, leaves
     bool crouchToggle = true;    // L3 toggles a fixed crouch (RB held for you) until pressed again
+    int hookMotionThrow = 281;   // player.m motion played when the air pull starts (the game's hook throw)
+    int hookMotionPull = 282;    // ... and halfway through the pull (-1 = none)
     bool hookOwnAir = true;      // the air hook is the plugin's own pull (the game's aim code refuses it in the air)
     bool hookInAir = false;       // experimental: lets the hook be aimed while jumping or falling
     bool hookAssist = true;      // the game looks for a wall/ledge in a fan of directions (no need to look up) + on-screen marker
@@ -210,6 +212,9 @@ crouch_toggle = true
 hook_assist = true
 ; Experimental: aim the hook while jumping or falling (the log shows [hook-air] lines to tune it).
 hook_own_air = true
+; Animations of the air pull: motion numbers of player.m (281 throw, 282 pull; -1 = none). Try others if they look wrong.
+hook_motion_throw = 281
+hook_motion_pull = 282
 ; (hook_in_air = true: the old attempt to make the game's own aim work in the air; off.)
 hook_in_air = false
 ; Keep the third-person camera while the hook is being thrown (no flash of first person).
@@ -285,6 +290,8 @@ void load() {
         else if (key == "roll_ms") c.rollMs = int(parseFloat(value, float(c.rollMs)));
         else if (key == "hook_button") c.hookButton = value;
         else if (key == "crouch_toggle") c.crouchToggle = parseBool(value, c.crouchToggle);
+        else if (key == "hook_motion_throw") c.hookMotionThrow = int(parseFloat(value, float(c.hookMotionThrow)));
+        else if (key == "hook_motion_pull") c.hookMotionPull = int(parseFloat(value, float(c.hookMotionPull)));
         else if (key == "hook_own_air") c.hookOwnAir = parseBool(value, c.hookOwnAir);
         else if (key == "hook_in_air") c.hookInAir = parseBool(value, c.hookInAir);
         else if (key == "hook_assist") c.hookAssist = parseBool(value, c.hookAssist);
@@ -875,10 +882,19 @@ struct Pull {
     float dur = 0.3f;
     uint32_t gravityBits = 0;
     bool gravityOff = false;
+    uint32_t prevMotion = 0xFFFFFFFF;
+    bool pullMotionPlayed = false;
 } g_pull;
 constexpr uint32_t kGravityAddr = 0x8200E600;
 
 void endPull() {
+    {   // back to the animation the jump or fall was playing
+        const uint32_t pl = player();
+        if (g_api->playMotion && g_pull.active && pl && g_pull.prevMotion < 1000 && config().hookMotionThrow >= 0) {
+            const uint32_t st = load32(pl + 0x1220);
+            if (st == 11 || st == 12 || st == 15) g_api->playMotion(int(g_pull.prevMotion));
+        }
+    }
     if (g_pull.gravityOff) store32(kGravityAddr, g_pull.gravityBits);
     g_pull.gravityOff = false;
     g_pull.active = false;
@@ -899,6 +915,9 @@ void startAirPull() {
     g_pull.dur = std::clamp(dist / 1800.0f, 0.15f, 0.55f);
     g_pull.t0 = nowMs();
     g_pull.active = true;
+    g_pull.pullMotionPlayed = false;
+    g_pull.prevMotion = load32(pl + 0xE34);
+    if (g_api->playMotion && config().hookMotionThrow >= 0) g_api->playMotion(config().hookMotionThrow);
     if (!g_pull.gravityOff) { g_pull.gravityBits = load32(kGravityAddr); store32(kGravityAddr, 0); g_pull.gravityOff = true; }
     logf("[hook-own] pull from (%.0f, %.0f, %.0f) to (%.0f, %.0f, %.0f) in %.2f s", px, py, pz, g_pull.to[0], g_pull.to[1], g_pull.to[2], g_pull.dur);
 }
@@ -908,6 +927,10 @@ void pullFrame() {
     const double t = (nowMs() - g_pull.t0) / 1000.0;
     const uint32_t st = pl ? load32(pl + 0x1220) : 0;
     if (!pl || st == 36 || !(loadFloat(pl + 0x118C) > 0.0f) || t > g_pull.dur + 0.35) { endPull(); return; }
+    if (!g_pull.pullMotionPlayed && t >= g_pull.dur * 0.35 && g_api->playMotion && config().hookMotionPull >= 0) {
+        g_pull.pullMotionPlayed = true;
+        g_api->playMotion(config().hookMotionPull);
+    }
     const float k = t >= g_pull.dur ? 1.0f : float(t / g_pull.dur) * float(t / g_pull.dur) * (3.0f - 2.0f * float(t / g_pull.dur)) * 0.5f +
                     float(t / g_pull.dur) * 0.5f;  // eases in, then pulls hard
     float pos[3];
@@ -1137,21 +1160,6 @@ void filterPad(TzPad* pad) {
     if (c.lockOnLatch) {
         static bool rawDown = false, latched = false, suppress = false;
         const bool down = pad->rightTrigger > 30;
-        if (c.lockSwitch) {
-            static bool flicked = false;
-            g_lockHeld.store(latched || down);
-            if (latched || down) {
-                static int64_t lastSwitch = 0;
-                const int64_t t = nowMs();
-                // Camera pushed to a side: switch to the next target that way; held, it repeats every 600 ms.
-                if (std::abs(int(pad->rightX)) > 17000 && (!flicked || t - lastSwitch > 600)) {
-                    g_switchDir.store(pad->rightX > 0 ? 1 : -1);
-                    flicked = true;
-                    lastSwitch = t;
-                }
-                if (std::abs(int(pad->rightX)) < 9000) flicked = false;
-            }
-        }
         if (down && !rawDown) {
             latched = !latched;
             suppress = !latched;  // toggled off: no trigger until the finger is up
@@ -1160,7 +1168,23 @@ void filterPad(TzPad* pad) {
         rawDown = down;
         if (latched) pad->rightTrigger = 255;
         else if (suppress) pad->rightTrigger = 0;
-        if (c.lockSwitch) {
+    }
+
+    // Lock-on target switch (independent of the latch): RT held = locked.
+    if (c.lockSwitch) {
+        static bool flicked = false;
+        static int64_t lastSwitch = 0;
+        const bool held = pad->rightTrigger > 30;
+        g_lockHeld.store(held);
+        if (held) {
+            const int64_t t = nowMs();
+            // Camera pushed to a side: switch to the next target that way; held, it repeats every 600 ms.
+            if (std::abs(int(pad->rightX)) > 17000 && (!flicked || t - lastSwitch > 600)) {
+                g_switchDir.store(pad->rightX > 0 ? 1 : -1);
+                flicked = true;
+                lastSwitch = t;
+            }
+            if (std::abs(int(pad->rightX)) < 9000) flicked = false;
             const float turn = lockTurnStick();
             if (turn != 0.0f) pad->rightX = int16_t(std::clamp(turn, -1.0f, 1.0f) * 32000.0f);
         }

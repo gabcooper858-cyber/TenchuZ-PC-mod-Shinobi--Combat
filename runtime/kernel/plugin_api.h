@@ -34,6 +34,9 @@ typedef struct TzPluginApi {
     const char* modsDirUtf8;                        // the mods folder (next to TenchuZ.ini)
     // The hook point the marker probe found a moment ago (world x, y, z): 1 = valid (under 0.4 s old), 0 = none.
     int (*hookPoint)(float* out3);
+    // Plays a motion (animation) of the player: the id is an index of player.m (the game's own call, sub_822CBAF8). Runs at the
+    // next camera copy of the frame. Returns 1 when queued.
+    int (*playMotion)(int motion);
 } TzPluginApi;
 
 typedef struct TzPostureEnemy { float x, y, z, fill, maxLife; } TzPostureEnemy;

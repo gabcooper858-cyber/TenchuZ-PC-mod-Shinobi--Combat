@@ -389,8 +389,14 @@ static bool projectHookPoint(const float* point, float& tx, float& ty) {
 namespace {
 float g_probePoint[3];
 std::atomic<int64_t> g_probeAtMs{0};
+std::atomic<int> g_motionRequest{-1};
 }  // namespace
 namespace tz::plugins {
+int requestMotion(int motion) {
+    if (motion < 0 || motion > 2000) return 0;
+    g_motionRequest.store(motion);
+    return 1;
+}
 int probedHookPoint(float* out3) {
     const int64_t at = g_probeAtMs.load();
     const int64_t now = int64_t(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count());
@@ -492,6 +498,23 @@ TZ_OVERRIDE(823E1328) {
             std::memcpy(g_shownCamera, shown, sizeof(shown));
             g_haveShownCamera = true;
             hookAssistProbe(ctx, base);
+            {   // A motion the plugin asked for: the game's own animation call, made on the game's thread.
+                const int motion = g_motionRequest.exchange(-1);
+                const uint32_t pl = motion >= 0 ? load32(0x82B58A58) : 0;
+                PPCFunc* play = pl ? PPC_LOOKUP_FUNC(base, 0x822CBAF8) : nullptr;
+                if (play) {
+                    PPCContext call = ctx;
+                    call.r1.u64 = (call.r1.u64 - 0x200) & ~uint64_t(15);
+                    call.r3.u64 = pl;
+                    call.r4.u64 = uint64_t(motion);
+                    call.r5.u64 = 0;
+                    call.r6.u64 = 0;
+                    call.r7.u64 = 0;
+                    call.r8.u64 = 0;
+                    call.f1.f64 = 2.0;  // the blend the hook's own code passes
+                    play(call, base);
+                }
+            }
             writeCamera(camera, shown);  // the copy stores these after this call
             steps.shown = true;
             setVector(ctx.v1, shown);      // eye
