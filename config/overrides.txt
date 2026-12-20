@@ -61,3 +61,4 @@
 82378620
 823786A8
 82378758
+823404C8  # player aim gate: airborne grappling hook (Shinobi Combat)

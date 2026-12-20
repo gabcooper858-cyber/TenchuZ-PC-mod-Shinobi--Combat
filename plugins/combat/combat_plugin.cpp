@@ -560,16 +560,30 @@ void lockSwitchFrame() {
             bool isFoe = false;
             for (uint32_t i = 0; i < n; ++i) if (foes[i] == v) { isFoe = true; break; }
             int& sc = g_lockScore[k];
-            if (locked) sc += isFoe ? 1 : -1; else sc += isFoe ? -4 : 0;
+            if (locked) sc += isFoe ? 2 : -1; else sc += isFoe ? -1 : 0;
             sc = std::clamp(sc, -400, 400);
-            if (sc >= 90) {
+            if (sc >= 60) {
                 g_lockOffset = 4 * k;
                 logf("[lock] target field learned at player+0x%X", g_lockOffset);
                 break;
             }
         }
     }
+    if (!g_lockOffset && locked && n > 0) {  // not learned yet: say what the best candidates are
+        static int64_t lastDiag = 0;
+        const int64_t t = nowMs();
+        if (t - lastDiag > 3000) {
+            lastDiag = t;
+            int b1 = 0, b2 = 0;
+            for (int k = 0x100 / 4; k < 0x600; ++k) {
+                if (g_lockScore[k] > g_lockScore[b1]) { b2 = b1; b1 = k; } else if (g_lockScore[k] > g_lockScore[b2]) b2 = k;
+            }
+            logf("[lock] locked on, target field not learned: best +0x%X score %d, +0x%X score %d, %u enemies", 4 * b1,
+                 g_lockScore[b1], 4 * b2, g_lockScore[b2], n);
+        }
+    }
     const int dir = g_switchDir.exchange(0);
+    if (dir && locked) logf("[lock] switch %s requested (field %s, %u enemies)", dir > 0 ? "right" : "left", g_lockOffset ? "known" : "unknown", n);
     if (!dir || !g_lockOffset || !locked || n < 2) return;
     const uint32_t cur = load32(pl + g_lockOffset);
     const float fx = g_camForward[0], fz = g_camForward[1];
@@ -878,10 +892,7 @@ void hookMacro(TzPad* pad, const Config& c) {
             // (+0x12CC) every frame, and the command mapper then ignores LB. While the hook runs in the air the kind
             // is set to the grounded one (0) and the gate to 1, as seen on the ground (log: kind 0, gate 1).
             const uint32_t air = load32(pl + 0x1220);
-            if (air == 11 || air == 12 || air == 15) {
-                store32(pl + 0x1128, 0);
-                store32(pl + 0x12cc, 1);
-            }
+            if (air == 11 || air == 12 || air == 15) store32(pl + 0x12cc, 1);  // (the kind is set by the runtime override of 0x823404C8)
             static int64_t lastLog = 0;
             if (now - lastLog > 150) {
                 lastLog = now;
@@ -1034,8 +1045,15 @@ void filterPad(TzPad* pad) {
             static bool flicked = false;
             g_lockHeld.store(latched || down);
             if (latched || down) {
-                if (std::abs(int(pad->rightX)) > 24000 && !flicked) { g_switchDir.store(pad->rightX > 0 ? 1 : -1); flicked = true; }
-                if (std::abs(int(pad->rightX)) < 12000) flicked = false;
+                static int64_t lastSwitch = 0;
+                const int64_t t = nowMs();
+                // Camera pushed to a side: switch to the next target that way; held, it repeats every 600 ms.
+                if (std::abs(int(pad->rightX)) > 17000 && (!flicked || t - lastSwitch > 600)) {
+                    g_switchDir.store(pad->rightX > 0 ? 1 : -1);
+                    flicked = true;
+                    lastSwitch = t;
+                }
+                if (std::abs(int(pad->rightX)) < 9000) flicked = false;
             }
         }
         if (down && !rawDown) {

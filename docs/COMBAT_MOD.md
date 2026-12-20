@@ -130,3 +130,11 @@ Written without the game disc, so it was only syntax-checked. Things to verify f
 - Air hook: the log showed the game clears its aim gate (+0x12CC) every frame while the action kind (+0x1128) is 5
   (airborne), so LB did nothing. While the hook runs in the air the kind is set to 0 and the gate to 1.
 - `[hook] fire at point ...` is logged when the macro fires.
+
+## v20
+- Air hook: the kind/gate fix moved into a runtime override of the player's aim gate (sub_823404C8, new line in
+  `config/overrides.txt`: the module rebuilds once, about 2 minutes). The plugin's own write was overwritten by the
+  game's state update before the aim code ran.
+- Lock-on switch: pushing the right stick to a side (above ~50%) switches to the next target that way, repeating every
+  600 ms while held. The target field is learned with gentler scoring, and the log says what it sees
+  (`[lock] locked on, target field not learned: best +0x...`, `[lock] switch ... requested`).
