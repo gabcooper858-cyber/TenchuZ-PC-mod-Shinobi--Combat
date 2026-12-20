@@ -688,6 +688,11 @@ textures to build/resolved; `TENCHU_PROF=start,seconds` with trace `prof`;
   <user dir>/play_as/<id>/ (not mods/cache: the mod manager deletes unknown folders there).
 - Verified (Windows): Rikimaru, TA00, TA06, EN06 in the hideout; Rikimaru in Mission 1 (idle, run, attack,
   jump, shadows). Linux build and Android NDK syntax check only. build/live/playas_mission.py = mission run.
+- Issue #26 (2026-12-17): the game reads the player part files ONCE per session (the first hideout after a save
+  loads; missions reuse them from the resource cache sub_823AAC30: 512 entries of 24 bytes at *0x833A2708, refcount
+  +16, type +18, index +20), so a choice made in game never applied. playas::redirect now fixes the choice at the
+  first player part read (g_loaded; asked even while off), restartNeeded() drives a Restart notice on F1 > Extras
+  and Options > Recomp Settings' Restart Now row. A choice made at the title still applies without a restart.
   Offline texture decode (XPR2 DXT untile, for identifying characters): build/live/npcs/sheet.png.
 
 ## Motion files (2026-12-06, investigation for alternative assassination sets)
@@ -999,3 +1004,36 @@ textures to build/resolved; `TENCHU_PROF=start,seconds` with trace `prof`;
   `set input button_prompts <style>`. build/live/prompts/harness (local) redraws dumped DDS files offline.
   Sticks, d-pad and guide icons are left as they are. Other languages' tutorial pictures and the mission HUD were not
   checked.
+
+## Display gamma ramp (2026-12-18, issue #27 dim areas)
+- The title loads the Xenos display LUT through the ring: DC_LUT_RW_INDEX 0x1922 then DC_LUT_30_COLOR 0x1925 (256
+  words, 10 bits per channel, red bits 20-29), framed by 0x1921/0x1927 writes. Tenchu Z's ramp is 0.097 + 0.903 x
+  (black 99/1023, linear above), equal channels; one of four loads at start is the identity. The console applies it
+  at scan-out, so shadows and night skies were darker on PC than on a TV (#27). Darkness does the same at present
+  (hooks its D3D gamma emitters).
+- null_gpu.cpp writeDisplayRamp captures it (both registers are excluded from the bulk register runs);
+  gpu/display_ramp.h hands it to the renderer, which uploads a 256x1 R16G16B16A16 texture when the generation
+  changes and applies it last in the present blit (kBlitShader Display(): psScaled/psMasked/psGraded), so HDR,
+  grading and screenshots see it. [display] console_gamma = true (F1 > Display, Options > Recomp Settings >
+  Display); false gives the old picture (mission 1 mean 39.2 -> 60.1 with it, darkest 1% 11 -> 34).
+  TENCHU_TRACE=dclut logs every display register write.
+
+## Light sources (2026-12-17, after #27)
+- [color] light_sources (percent, 0-300, default 100 = the original picture; Esc > Color & Lighting, Options > Recomp
+  Settings > Color & Lighting): the glow of lanterns, candles and lamps on walls and floors. Asked for by the user; the
+  default must stay the original look.
+- Every lit effect (K2XMesh, K2XSkinMesh, Tree, Cloth, Shoji) samples its light map g_LightMapSamp as fetch constant 7;
+  only hdr.FXO's scene composite uses 7 otherwise (bloom; the backend passes it gain 0). Mapped by finding dumped shader
+  microcode (TENCHU_DUMP_SHADERS writes *.bin) right after the raw constant tables in DATA/*.FXO (big endian,
+  {name, regset, index, count} entries; FNV-1a over the words is the runtime's shader hash).
+- The maps are grey DXT: main light (moon/sun) and its shadows, plus lantern pools above. Mission 1: floor ~0.23,
+  moonlit ~0.4, pools to ~0.9. The translator adds texel.rgb += g_lighting.x * max(texel.rgb - g_lighting.y, 0) to
+  fetch-7 samples (b1 SharedConstants.lighting: gain - 1, threshold). TextureCache measures each DXT texture's 95th
+  percentile on the blocks' color endpoints (lastLightThreshold): threshold = max(0.42, p95); p95 > 0.58 = sunlit map,
+  left alone. At 100 the added term is 0: Mission 1's lantern area is pixel-identical to before.
+- Daytime: the hideout follows the PC clock, and by day the sun shares the maps; smaller sunlit maps still respond at
+  extreme values (300%: sunlit walls white). No day/night signal found: the pixel constants c0 g_vAmbient / c2
+  g_vDirLightColor read 0.70 grey both in the daytime hideout and in Mission 1 at night. Left as is (user: the default
+  must look as always; other values are the player's choice).
+- TENCHU_CLOCK_SHIFT=<hours> (developer switch, kernel guestSystemTime): the guest's clock shifted, e.g. -10 at 22:00
+  shows the hideout by day. build/live/lights/run.py (local) shoots title/menu/hideout/mission 1 with ini overrides.

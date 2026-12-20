@@ -102,6 +102,9 @@ hdr_highlights = 100
 ; Filter that enlarges the game image to a larger window: bicubic (sharper) or bilinear.
 ; An internal resolution above the window size is always averaged down (no shimmer).
 upscale_filter = bicubic
+; The brightness curve the game sets for the console's video output (dark areas a little
+; brighter, as on a TV with a console). false: the picture without it, as before v0.5.4.
+console_gamma = true
 
 [graphics]
 ; Ambient occlusion: soft shadows in corners, under eaves and around objects standing on
@@ -146,6 +149,9 @@ vibrance = 0
 haze = 0
 haze_distance = 6000
 haze_color = #4A5C80
+; Light sources: brightness of the light that lanterns, candles and lamps cast on walls and
+; floors, in percent (0 = their light off, 100 = the original, up to 300).
+light_sources = 100
 
 [audio]
 ; Master volume in percent, and mute.
@@ -319,6 +325,7 @@ void apply(Settings& settings, const std::string& section, const std::string& ke
             else if (key == "hdr_paper_white_nits") settings.hdrPaperWhiteNits = automatic(std::stoi(value), 80, 1000);
             else if (key == "hdr_highlights") settings.hdrHighlights = std::clamp(std::stoi(value), 0, 200);
             else if (key == "upscale_filter") settings.upscaleBicubic = value != "bilinear";
+            else if (key == "console_gamma") settings.consoleGamma = parseBool(value);
         } else if (section == "graphics") {
             if (key == "ambient_occlusion") settings.ambientOcclusion = parseBool(value);
             else if (key == "ao_strength") settings.aoStrength = std::clamp(std::stoi(value), 0, 200);
@@ -340,6 +347,7 @@ void apply(Settings& settings, const std::string& section, const std::string& ke
             else if (key == "saturation") settings.saturation = std::clamp(std::stoi(value), 0, 200);
             else if (key == "vibrance") settings.vibrance = std::clamp(std::stoi(value), 0, 100);
             else if (key == "haze") settings.haze = std::clamp(std::stoi(value), 0, 100);
+            else if (key == "light_sources") settings.lightSources = std::clamp(std::stoi(value), 0, 300);
             else if (key == "haze_distance") settings.hazeDistance = std::clamp(std::stoi(value), 500, 50000);
             else if (key == "haze_color") {
                 const std::string hex = !value.empty() && value.front() == '#' ? value.substr(1) : value;
@@ -594,6 +602,7 @@ void saveSettings() {
         {"display", "hdr_paper_white_nits", std::to_string(s.hdrPaperWhiteNits)},
         {"display", "hdr_highlights", std::to_string(s.hdrHighlights)},
         {"display", "upscale_filter", s.upscaleBicubic ? "bicubic" : "bilinear"},
+        {"display", "console_gamma", text(s.consoleGamma)},
         {"graphics", "ambient_occlusion", text(s.ambientOcclusion)},
         {"graphics", "ao_strength", std::to_string(s.aoStrength)},
         {"graphics", "ao_radius", std::to_string(s.aoRadius)},
@@ -612,6 +621,7 @@ void saveSettings() {
         {"color", "haze", std::to_string(s.haze)},
         {"color", "haze_distance", std::to_string(s.hazeDistance)},
         {"color", "haze_color", hazeColorText},
+        {"color", "light_sources", std::to_string(s.lightSources)},
         {"audio", "volume", std::to_string(s.volume)},
         {"audio", "mute", text(s.mute)},
         {"audio", "speakers", s.speakers == 1 ? "stereo" : s.speakers == 2 ? "5.1" : "auto"},

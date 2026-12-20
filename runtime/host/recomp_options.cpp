@@ -140,6 +140,8 @@ std::vector<Category> build() {
         filter.set = [](Settings& st, int index) { st.upscaleBicubic = index == 0; };
         display.items.push_back(filter);
     }
+    display.items.push_back(toggle("Console Gamma", "The brightness curve the game sets for the\nconsole's video output (brighter shadows).",
+                                   &Settings::consoleGamma));
     display.items.push_back(toggle("HDR", "HDR10 output. Needs \"Use HDR\" turned on\nin the Windows display settings.", &Settings::hdr));
     {
         auto nits = [](int v) { return v ? std::to_string(v) + " nits" : std::string("Auto"); };
@@ -248,6 +250,8 @@ std::vector<Category> build() {
         distance.enabled = [] { return settings().haze > 0; };
         color.items.push_back(distance);
     }
+    color.items.push_back(list<int>("Light Sources", "Light that lanterns and lamps cast on walls\nand floors. 0%: their light off.",
+                                    &Settings::lightSources, range(0, 300, 10), percent));
     out.push_back(color);
 
     Category audio{"Audio", "Master volume and speakers.", {}};
@@ -400,7 +404,7 @@ std::vector<Category> build() {
     {
         Item playAs;
         playAs.label = "Play As";
-        playAs.help = "One of the game's own characters as your\nninja, from the next hideout or mission.";
+        playAs.help = "A game character as your ninja. Once a\nsave is loaded, it needs a restart.";
         playAs.choices = {"Your Ninja"};
         std::vector<std::string> ids = {""};
         for (const auto& c : playas::characters()) {
@@ -456,6 +460,7 @@ bool restartPending() {
     const Settings& now = settings();
     const Settings& start = startSettings();
     if (mods::restartNeeded()) return true;
+    if (playas::restartNeeded()) return true;  // the game loads the player model once (issue #26)
     // Switching to or from 30 changes the presentation interval, fixed at start (settings.cpp).
     if ((now.frameRateLimit == 30) != (start.frameRateLimit == 30) && chosenFrameRateLimit() == now.frameRateLimit)
         return true;

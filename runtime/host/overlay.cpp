@@ -430,6 +430,8 @@ bool drawDisplay(Settings& st) {
             }
         ImGui::EndCombo();
     }
+    // The display ramp the game loads into the video output (gpu::displayRamp): shadows as on a console.
+    changed |= ImGui::Checkbox("Console gamma (the game's brightness curve)", &st.consoleGamma);
     ImGui::Spacing();
     ImGui::Separator();
     ImGui::TextDisabled("Applied on the next start:");
@@ -598,6 +600,10 @@ bool drawColor(Settings& st) {
     }
     ImGui::TextDisabled("Distant scenery fades into the haze color (moonlight blue by default).");
     ImGui::Spacing();
+    changed |= ImGui::SliderInt("Light sources", &st.lightSources, 0, 300, st.lightSources ? "%d%%" : "Off");
+    ImGui::TextDisabled("Light that lanterns, candles and lamps cast on walls and floors (100%% = the original).\n"
+                        "Drawn by the game, not graded: the change shows once the game runs again.");
+    ImGui::Spacing();
     if (ImGui::Button("Reset to original")) {
         const ColorPreset& original = kColorPresets[0];
         st.exposure = original.exposure;
@@ -607,6 +613,7 @@ bool drawColor(Settings& st) {
         st.saturation = original.saturation;
         st.vibrance = original.vibrance;
         st.haze = original.haze;
+        st.lightSources = 100;
         changed = true;
     }
     return changed;
@@ -1343,6 +1350,7 @@ bool drawMods(Settings& st) {
 // Extras: changes the game was not made for. Play as puts one of the game's own characters
 // (CHAR.bin) on the player's skeleton (kernel/play_as.h).
 bool drawExtras(Settings& st) {
+    namespace update = tz::host::update;
     namespace playas = tz::playas;
     bool changed = false;
     ImGui::TextWrapped("Extras change the game in ways it was not made for.");
@@ -1378,10 +1386,27 @@ bool drawExtras(Settings& st) {
     if (!st.playAs.empty() && !status.message.empty())
         wrappedText(status.failed ? kCrimson : kGold, status.message);
     const ImVec4 dim = ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled);
-    wrappedText(dim, "Applies the next time your ninja is loaded: when you enter the hideout or start a mission. "
-                     "Your own outfit returns when you switch it off.");
+    if (playas::restartNeeded()) {
+        wrappedText(kGold, "Restart the game to apply: your ninja's model is loaded once per session.");
+        if (ImGui::Button("Restart now")) ImGui::OpenPopup("Restart for Play as?");
+    }
+    wrappedText(dim, "The game loads your ninja's model once, when a save is loaded: choose before that, or "
+                     "restart the game afterwards. Your own outfit returns when you switch it off.");
     wrappedText(dim, "Only characters built on your ninja's own skeleton are listed. Other ninjas in multiplayer "
                      "also look like this character on your screen.");
+    if (ImGui::BeginPopupModal("Restart for Play as?", nullptr, ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoMove)) {
+        ImGui::Text("Restart Tenchu Z now?");
+        ImGui::TextDisabled("Progress since your last save is lost.");
+        ImGui::Spacing();
+        if (ImGui::Button("Restart")) {
+            saveSettings();
+            if (update::restart()) ExitProcess(0);
+        }
+        ImGui::SameLine();
+        ImGui::SetItemDefaultFocus();
+        if (ImGui::Button("Cancel") || ImGui::IsKeyPressed(ImGuiKey_Escape)) ImGui::CloseCurrentPopup();
+        ImGui::EndPopup();
+    }
     return changed;
 }
 
