@@ -122,3 +122,11 @@ Written without the game disc, so it was only syntax-checked. Things to verify f
 - Lock-on target switch (`lock_switch = true`): while locked with RT, flick the right stick left or right. The plugin
   learns which player field holds the target (`[lock] target field learned` in TenchuZ.log); send the log if it
   never appears.
+
+## v19
+- Ground hook: the first LB press of the double tap is no longer sent to the game (the hook item fired by itself with
+  the game's own aim, then the macro fought it: log showed state 34 during the aim phase). A single tap is replayed
+  250 ms later, a hold passes through after 220 ms. In first person LB passes at once.
+- Air hook: the log showed the game clears its aim gate (+0x12CC) every frame while the action kind (+0x1128) is 5
+  (airborne), so LB did nothing. While the hook runs in the air the kind is set to 0 and the gate to 1.
+- `[hook] fire at point ...` is logged when the macro fires.

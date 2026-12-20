@@ -820,18 +820,41 @@ void hookMacro(TzPad* pad, const Config& c) {
     const int64_t now = nowMs();
     bool down;
     if (c.hookButton == "lb2") {
-        // Double tap on LB: the first tap goes to the game (use the item); the second starts the hook and is swallowed.
-        static bool lbPrev = false, swallow = false;
-        static int64_t lastPress = 0;
+        // Double tap on LB. The first press is withheld from the game (the hook item would fire by itself with the
+        // game's own aim and the macro then fought it): released within the window with no second press it is
+        // replayed as a short tap, held longer it passes through, a second press starts the hook. In first person
+        // (shurikens...) LB passes at once.
+        enum { Idle, Held1, Gap, Pass, Replay, Hooked };
+        static int st = Idle;
+        static int64_t tMark = 0;
         const bool lb = (pad->buttons & 0x0100) != 0;
         down = false;
-        if (lb && !lbPrev) {
-            if (phase == 0 && !g_firstPerson && lastPress && now - lastPress < 320) { down = true; swallow = true; lastPress = 0; }
-            else lastPress = now;
+        if (g_firstPerson || phase != 0) { if (st != Hooked) st = Idle; }
+        switch (st) {
+        case Idle:
+            if (lb && !g_firstPerson && phase == 0) { st = Held1; tMark = now; pad->buttons &= ~uint16_t(0x0100); }
+            break;
+        case Held1:
+            if (lb) {
+                if (now - tMark > 220) st = Pass;  // a hold: the game gets it (the press is late by 220 ms)
+                else pad->buttons &= ~uint16_t(0x0100);
+            } else { st = Gap; tMark = now; }
+            break;
+        case Gap:
+            if (lb) { st = Hooked; down = true; pad->buttons &= ~uint16_t(0x0100); }
+            else if (now - tMark >= 250) { st = Replay; tMark = now; }
+            break;
+        case Pass:
+            if (!lb) st = Idle;
+            break;
+        case Replay:  // the withheld single tap, as a 90 ms press
+            if (now - tMark < 90) pad->buttons |= 0x0100; else st = Idle;
+            break;
+        case Hooked:
+            pad->buttons &= ~uint16_t(0x0100);
+            if (!lb) st = Idle;
+            break;
         }
-        if (!lb) swallow = false;
-        lbPrev = lb;
-        if (swallow) pad->buttons &= ~uint16_t(0x0100);
         prev = false;  // every double tap is a fresh press
     } else {
         down = (pad->buttons & bit) != 0;
@@ -851,6 +874,14 @@ void hookMacro(TzPad* pad, const Config& c) {
         const uint32_t pl = player();
         if (pl) {
             store32(pl + 0x12c4, load32(pl + 0x1220));
+            // The game's aim code treats the airborne action kind (+0x1128 = 5) as "no aiming": it clears the aim gate
+            // (+0x12CC) every frame, and the command mapper then ignores LB. While the hook runs in the air the kind
+            // is set to the grounded one (0) and the gate to 1, as seen on the ground (log: kind 0, gate 1).
+            const uint32_t air = load32(pl + 0x1220);
+            if (air == 11 || air == 12 || air == 15) {
+                store32(pl + 0x1128, 0);
+                store32(pl + 0x12cc, 1);
+            }
             static int64_t lastLog = 0;
             if (now - lastLog > 150) {
                 lastLog = now;
@@ -862,8 +893,14 @@ void hookMacro(TzPad* pad, const Config& c) {
     switch (phase) {
     case 1:  // aim view: R3 for 90 ms, then wait for a valid point
         if (now - t0 < 90) pad->buttons |= 0x0080;
-        else if (now - t0 >= 200 && hookPointValid()) { phase = 2; tPhase = now; }
-        else if (now - t0 > 700) { phase = 4; tPhase = now; }
+        else if (now - t0 >= 200 && hookPointValid()) {
+            const uint32_t pl = player();
+            logf("[hook] fire at point (%.0f, %.0f, %.0f) w %.1f, player (%.0f, %.0f, %.0f) state %u", loadFloat(pl + 4416),
+                 loadFloat(pl + 4420), loadFloat(pl + 4424), loadFloat(pl + 4428), loadFloat(pl + 0x70), loadFloat(pl + 0x74),
+                 loadFloat(pl + 0x78), load32(pl + 0x1220));
+            phase = 2; tPhase = now;
+        }
+        else if (now - t0 > 900) { phase = 4; tPhase = now; }
         break;
     case 2:  // fire: LB for 110 ms
         pad->buttons |= 0x0100;
