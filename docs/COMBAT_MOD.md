@@ -178,3 +178,21 @@ times, with no root motion (the plugin moves the player). The result is a privat
 (`mods/files/<name>/DATA/MOTION/player.m`), never to be committed. The motion to replace is the one the log reports as
 `[motion-map] logical 281 -> player.m motion N`. Motion 281 and 282 as raw indices are NOT the hook (they are other
 animations), which is why the log is needed.
+
+## v25: the hook's speed and walls
+- Speed: the pull now has a constant cruise speed (`hook_pull_speed`, default 2000 units/s). The time follows the
+  distance (0.12-1.6 s). Until v24 the time was clamped to 0.55 s, so a far point (over about 1000 units) was pulled at
+  2500-3400 units/s and the player stepped 40-60 units per frame, through thin walls. The speed profile is a trapezoid
+  (starts at 40%, full speed after 15% of the time, slows to 40% over the last 20%) and never goes above the cruise speed.
+- Frame hitches: the pull has its own clock, and each frame adds at most 0.05 s to it, so a stutter slows the pull
+  instead of teleporting the player.
+- Walls: `hook_block_check = true`. Each frame, before it writes the new position, the plugin reads the player's
+  position back. If the game has moved the player more than 25 units away from what was written, two frames in a row
+  (its own collision pushing the player out of a wall), the pull ends. This is a guess about how the game reacts, so
+  every pull now ends with a log line: `[hook-own] end (arrived|blocked|state|timeout|fling done): player at (...),
+  N from the end point, largest push-back M`. The push-back number tells whether the game resists at all.
+- `hook_keep_mirror = true` (experimental, off): during the fly phase the plugin writes the position (+0x70) but not
+  its mirror (+0xD80), so the game's own collision may see the move. Try it if "blocked" never shows up in the log.
+- `hook_standoff` (20) and `hook_rise` (45): where the pull ends, in front of the hook point and above it (were fixed).
+- Still missing: a real line-of-sight test from the player to the hook point. The point is found by a ray from the camera,
+  and the path from the player can be blocked where the camera's is not.
