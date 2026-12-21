@@ -931,6 +931,17 @@ void startPull() {
     g_pullActive.store(true);
     g_pull.pullMotionPlayed = false;
     g_pull.startState = load32(pl + 0x1220);
+    {   // once: which player.m motions the hook's logical ids are, for authoring (tools/make_hook_motion.py)
+        static bool logged = false;
+        if (!logged) {
+            logged = true;
+            const uint32_t set = load32(pl + 0xE1C) & 0xFFFF, table = load32(pl + 0x1240);
+            for (uint32_t id = 280; id <= 285; ++id) {
+                const uint32_t e = table ? load32(table + (id * 2 + set) * 4) : 0;
+                logf("[motion-map] logical %u -> player.m motion %u (second %u), equipment set %u", id, e >> 16, e & 0xFFFF, set);
+            }
+        }
+    }
     g_pull.prevMotion = load32(pl + 0xE34);
     const bool air = g_pull.startState == 11 || g_pull.startState == 12 || g_pull.startState == 15;
     if (!air && g_api->setState) g_api->setState(15);  // from the ground: the falling state, so the ground does not hold the player

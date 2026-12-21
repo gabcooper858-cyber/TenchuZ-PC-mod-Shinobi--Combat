@@ -169,3 +169,12 @@ Written without the game disc, so it was only syntax-checked. Things to verify f
   the player 750 units in the direction of the left stick (the camera forward without stick) on an arc.
 - `[motion]` log lines say which player.m motion the logical ids 281/282 map to, the starting point for authoring a
   new animation file.
+
+## Hook animation (tools/make_hook_motion.py)
+`tools/make_hook_motion.py <player.m> <motion index> <out player.m>` writes an original pose timeline (ready -> throw
+-> fly -> arrive: body leaning forward, throwing arm extended, legs trailing) over one motion of the game's
+DATA/MOTION/player.m. The file layout is unchanged: only key values are replaced, resampled at the motion's own key
+times, with no root motion (the plugin moves the player). The result is a private mod file
+(`mods/files/<name>/DATA/MOTION/player.m`), never to be committed. The motion to replace is the one the log reports as
+`[motion-map] logical 281 -> player.m motion N`. Motion 281 and 282 as raw indices are NOT the hook (they are other
+animations), which is why the log is needed.
