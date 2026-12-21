@@ -923,8 +923,8 @@ constexpr uint32_t kGravityAddr = 0x8200E600;
 constexpr float kWindupSec = 0.16f;
 constexpr float kHangSec = 0.22f;
 constexpr double kMaxFrameSec = 0.05;     // a frame longer than this (a hitch) advances the pull by this much only
-constexpr float kBlockPush = 25.0f;       // units: the game moved the player this far from the written position
-constexpr int kBlockFrames = 2;
+constexpr float kBlockPush = 70.0f;       // units: log v25 showed false "blocked" at 27-47 (about one frame of travel); real walls push far more
+constexpr int kBlockFrames = 3;
 
 // Speed profile of the fly phase as a share of the cruise speed along u = 0..1: it starts at 40%, reaches the cruise
 // speed after 15% of the time and slows back to 40% over the last 20%. It never goes above the cruise speed, whatever

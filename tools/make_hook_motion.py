@@ -1,7 +1,10 @@
 #!/usr/bin/env python3
 """Writes the plugin's grappling-hook animation over one motion of DATA/MOTION/player.m.
 
-Usage: make_hook_motion.py <player.m> <motion index> <out player.m> [--preview preview.png]
+Usage: make_hook_motion.py <player.m> <motion index> <out player.m> [--span A,B]
+
+--span A,B plays only the A..B seconds slice of the pose timeline over the motion's length (default: from 0 s, real time).
+Run it once per motion, feeding each output to the next (e.g. 95 --span 0,0.17 then 94 --span 0.30,0.80).
 
 The pose timeline below is original work (ready -> throw -> fly -> arrive, a lean-forward pull with the throwing arm
 extended and the legs trailing). The file layout stays byte-identical: only the values of the rotation and position keys
@@ -57,6 +60,10 @@ def file_quat(rot):  # the file stores the conjugate of the usual column-vector 
     return -x, -y, -z, w
 
 def main():
+    span = None
+    for a in sys.argv[1:]:
+        if a.startswith('--span'):
+            span = tuple(float(v) for v in a.split('=',1)[1].split(','))
     args = [a for a in sys.argv[1:] if not a.startswith('--')]
     if len(args) != 3:
         print(__doc__); return 2
@@ -80,7 +87,8 @@ def main():
         c = curve(name)
         for i in range(rk):
             t, = struct.unpack('>f', data[ro + i*20:ro + i*20 + 4])
-            q = file_quat(c(min(max(t / TICKS_PER_SECOND, 0.0), TIMELINE[-1][0])))
+            ts = t / TICKS_PER_SECOND if span is None else span[0] + (t / length) * (span[1] - span[0])
+            q = file_quat(c(min(max(ts, 0.0), TIMELINE[-1][0])))
             data[ro + i*20 + 4:ro + i*20 + 20] = struct.pack('>4f', *q)
         for i in range(pk):  # in place: no root motion (the plugin moves the player); bones keep their rest offsets
             t, = struct.unpack('>f', data[po + i*16:po + i*16 + 4])
