@@ -104,6 +104,7 @@ struct Config {
     int hookMotionPullAir = 284;     // pull animation when the hook was thrown from the air (the game's flagged variant)
     float hookRopeSpeed = 4000.0f;   // ground: the throw lasts until the hook has reached the point at this speed (units/s)
     bool hookCoast = true;           // after arriving the player is handed over in a short hop (the game's gravity), not dropped
+    bool hookCoastAir = false;       // ... the same after a pull that started in the air (false: it stays where it arrived)
     float hookCoastForward = 220.0f; // ... forward speed of that hop (toward the wall/ledge)
     float hookCoastUp = 260.0f;      // ... and upward speed
     float hookFlingForward = 650.0f; // fling (button held): forward speed, then the game's gravity
@@ -271,6 +272,8 @@ hook_rope_speed = 4000
 ; After arriving you are handed over in a hop (units/s forward and up; the game's own gravity pulls you down), and the fling
 ; (button held) is a jump with these speeds. hook_face = the character always faces where it is going.
 hook_coast = true
+; In the air the hop at the arrival made the character flick up and slide off; false keeps it at the point instead.
+hook_coast_air = false
 hook_coast_forward = 220
 hook_coast_up = 260
 hook_fling_forward = 650
@@ -369,6 +372,7 @@ void load() {
         else if (key == "hook_motion_pull_air") c.hookMotionPullAir = int(parseFloat(value, float(c.hookMotionPullAir)));
         else if (key == "hook_rope_speed") c.hookRopeSpeed = std::clamp(parseFloat(value, c.hookRopeSpeed), 800.0f, 12000.0f);
         else if (key == "hook_coast") c.hookCoast = parseBool(value, c.hookCoast);
+        else if (key == "hook_coast_air") c.hookCoastAir = parseBool(value, c.hookCoastAir);
         else if (key == "hook_coast_forward") c.hookCoastForward = std::clamp(parseFloat(value, c.hookCoastForward), 0.0f, 1200.0f);
         else if (key == "hook_coast_up") c.hookCoastUp = std::clamp(parseFloat(value, c.hookCoastUp), 0.0f, 900.0f);
         else if (key == "hook_fling_forward") c.hookFlingForward = std::clamp(parseFloat(value, c.hookFlingForward), 0.0f, 2000.0f);
@@ -1458,7 +1462,7 @@ void pullFrame() {
             g_pull.dir[0] = dx; g_pull.dir[1] = dz;
             startHop(dx, dz, c.hookFlingForward, c.hookFlingUp, "fling");
         } else if (t >= g_pull.arriveSec) {
-            if (c.hookCoast && (c.hookCoastForward > 0.0f || c.hookCoastUp > 0.0f)) startHop(g_pull.lastTravel[0], g_pull.lastTravel[1], c.hookCoastForward, c.hookCoastUp, "arrival");
+            if ((g_pull.fromAir ? c.hookCoastAir : c.hookCoast) && (c.hookCoastForward > 0.0f || c.hookCoastUp > 0.0f)) startHop(g_pull.lastTravel[0], g_pull.lastTravel[1], c.hookCoastForward, c.hookCoastUp, "arrival");
             else { endPull("arrived"); return; }
         }
         faceDirection(g_pull.dir[0], g_pull.dir[1], dtf);

@@ -252,3 +252,15 @@ animations), which is why the log is needed.
   instead of after a 0.45 s fall. State 13 counts as air too.
 - The `[ray]` lines need the module rebuilt: `config/overrides.txt` gained 823DC650 in v31, and a log with 263 host functions and no
   `[ray]` lines is from a module built before it.
+
+## v33: the air arrival, and recognition at a roof's tip
+- The flick and slide after an air hook was the arrival hop (`hook_coast`: 220 forward, 260 up under the game's gravity). In the air it
+  is now off (`hook_coast_air = false`): the player stays pinned at the end point for the arrival hold and is then handed back
+  without a push. The hop on the ground's own pull and the fling are unchanged.
+- Point search, edge: after a point is chosen the search climbs in half-degree steps (the scan itself uses 2 degrees, 35-60
+  units on a wall 1000-1400 units away) while a point is still hit close to the last one and higher. The point (and the end
+  point built from it) now sits on the real edge of a roof's tip or ledge, not a step below it.
+- Point search, body: the path check no longer tests the chest ray only. The same ray is cast from the feet and from the head
+  (parallel to the chest ray), and a hit clearly short of where the wall should be (130 units) marks the point as blocked: an eave
+  that the chest passes can still catch the feet or the head. Blocked points are skipped as before (and offered only if nothing
+  else is reachable). The `[hook] point search` line in the log counts them.

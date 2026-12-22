@@ -315,14 +315,9 @@ bool hookFan(PPCContext& ctx, uint8_t* base, uint32_t player, PPCFunc* verdict, 
     // (or none). 1 = clear, 0 = blocked, -1 = cannot tell (the game's test refuses a ray under 14.5 degrees up). If the
     // ray does not start where assumed the answer is always "clear" and nothing changes. The point the verdict stores
     // in the player is put back afterwards.
-    auto pathClear = [&](const float* cand) -> int {
-        const float chest[3] = {loadFloat(player + 0x70), loadFloat(player + 0x74) + 120.0f, loadFloat(player + 0x78)};
-        float d[3] = {cand[0] - chest[0], cand[1] - chest[1], cand[2] - chest[2]};
-        const float dl = std::sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
-        const float dh = std::sqrt(d[0] * d[0] + d[2] * d[2]);
-        if (dl < 150.0f || std::atan2(d[1], dh) < 16.0f * kDeg) return -1;
-        for (float& v : d) v /= dl;
-        const float start[3] = {chest[0] + d[0] * 45.0f, chest[1] + d[1] * 45.0f, chest[2] + d[2] * 45.0f};  // outside the body
+    // One verdict ray from `start` along the unit vector `d` (the camera globals are rewritten for the call and put back, and
+    // so is the point the verdict stores in the player). Returns whether it hit something it accepts, and where.
+    auto castRay = [&](const float* start, const float* d, float* hit) -> bool {
         const float end[3] = {start[0] + d[0] * length, start[1] + d[1] * length, start[2] + d[2] * length};
         uint32_t saved[8];
         for (int i = 0; i < 4; ++i) { saved[i] = load32(player + 4416 + 4 * i); saved[4 + i] = load32(player + 5200 + 4 * i); }
@@ -332,12 +327,37 @@ bool hookFan(PPCContext& ctx, uint8_t* base, uint32_t player, PPCFunc* verdict, 
         path.r3.u64 = player;
         verdict(path, base);
         const bool ok = int32_t(path.r3.u32) > 0;
-        const float hit[3] = {loadFloat(player + 4416), loadFloat(player + 4420), loadFloat(player + 4424)};
+        hit[0] = loadFloat(player + 4416); hit[1] = loadFloat(player + 4420); hit[2] = loadFloat(player + 4424);
         for (int i = 0; i < 4; ++i) { store32(player + 4416 + 4 * i, saved[i]); store32(player + 5200 + 4 * i, saved[4 + i]); }
         storeVec3(eyeAddr, eye);
-        if (!ok) return 0;
+        return ok;
+    };
+    // Is the way from the character to the point clear? The game's ray cast is run from the character (chest) toward the
+    // point, and then the same ray from the feet and from the head: an eave or a ledge that the chest ray passes can still
+    // block the body, and a roof's tip is exactly where that happens. 1 = clear, 0 = blocked, -1 = cannot tell (the game's
+    // test refuses a ray under 14.5 degrees up). If the rays do not start where assumed, the answer is always "clear".
+    auto pathClear = [&](const float* cand) -> int {
+        const float chest[3] = {loadFloat(player + 0x70), loadFloat(player + 0x74) + 120.0f, loadFloat(player + 0x78)};
+        float d[3] = {cand[0] - chest[0], cand[1] - chest[1], cand[2] - chest[2]};
+        const float dl = std::sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
+        const float dh = std::sqrt(d[0] * d[0] + d[2] * d[2]);
+        if (dl < 150.0f || std::atan2(d[1], dh) < 16.0f * kDeg) return -1;
+        for (float& v : d) v /= dl;
+        const float start[3] = {chest[0] + d[0] * 45.0f, chest[1] + d[1] * 45.0f, chest[2] + d[2] * 45.0f};  // outside the body
+        float hit[3];
+        if (!castRay(start, d, hit)) return 0;
         const float ex = hit[0] - cand[0], ey = hit[1] - cand[1], ez = hit[2] - cand[2];
-        return std::sqrt(ex * ex + ey * ey + ez * ez) < 90.0f ? 1 : 0;
+        if (std::sqrt(ex * ex + ey * ey + ez * ez) >= 90.0f) return 0;
+        const float expected = dl - 45.0f;  // how far a ray parallel to the chest ray should go before it meets the wall
+        for (float h : {-90.0f, 55.0f}) {   // feet (chest - 90) and head (chest + 55)
+            const float s[3] = {start[0], start[1] + h, start[2]};
+            float hit2[3];
+            if (castRay(s, d, hit2)) {
+                const float fx = hit2[0] - s[0], fy = hit2[1] - s[1], fz = hit2[2] - s[2];
+                if (std::sqrt(fx * fx + fy * fy + fz * fz) < expected - 130.0f) return 0;  // met something well before the wall
+            }
+        }
+        return 1;
     };
     // Two passes: the usual columns first and, only if nothing usable was found, the columns in between (half a step
     // lower). A point whose path is blocked is skipped (a lower point of the column or another column may be reachable);
@@ -399,6 +419,37 @@ bool hookFan(PPCContext& ctx, uint8_t* base, uint32_t player, PPCFunc* verdict, 
             bestPitch = fallbackPitch;
             ctx = trial;
         }
+    }
+    if (found && !usedFallback) {
+        // The scan goes up and down in steps of 2 degrees, which is 35-60 units on a wall 1000-1400 units away: the point can sit
+        // that far below the real edge, and the end point is built from it. Climb in half-degree steps while a point is still hit
+        // close to the last one and higher: that is the edge itself (a roof's tip, a ledge).
+        PPCContext accepted = ctx;
+        uint32_t keep[8];
+        for (int i = 0; i < 4; ++i) { keep[i] = load32(player + 4416 + 4 * i); keep[4 + i] = load32(player + 5200 + 4 * i); }
+        float top[3] = {loadFloat(player + 4416), loadFloat(player + 4420), loadFloat(player + 4424)};
+        float topPitch = bestPitch;
+        for (float p = bestPitch + 0.5f * kDeg; p <= bestPitch + 2.0f * kDeg && p <= 75.0f * kDeg; p += 0.5f * kDeg) {
+            const float cp = std::cos(p);
+            const float dir[3] = {cp * std::sin(bestYaw), std::sin(p), cp * std::cos(bestYaw)};
+            const float t[3] = {eye[0] + dir[0] * length, eye[1] + dir[1] * length, eye[2] + dir[2] * length};
+            storeVec3(targetAddr, t);
+            PPCContext trial = ctx;
+            trial.r3.u64 = player;
+            verdict(trial, base);
+            if (int32_t(trial.r3.u32) <= 0) continue;
+            const float np[3] = {loadFloat(player + 4416), loadFloat(player + 4420), loadFloat(player + 4424)};
+            const float ex = np[0] - top[0], ey = np[1] - top[1], ez = np[2] - top[2];
+            if (np[1] > top[1] + 1.0f && std::sqrt(ex * ex + ey * ey + ez * ez) < 150.0f) {
+                for (int i = 0; i < 3; ++i) top[i] = np[i];
+                topPitch = p;
+                accepted = trial;
+                for (int i = 0; i < 4; ++i) { keep[i] = load32(player + 4416 + 4 * i); keep[4 + i] = load32(player + 5200 + 4 * i); }
+            }
+        }
+        for (int i = 0; i < 4; ++i) { store32(player + 4416 + 4 * i, keep[i]); store32(player + 5200 + 4 * i, keep[4 + i]); }
+        ctx = accepted;
+        bestPitch = topPitch;
     }
     if (pathCheck && !remember) {  // a line in the log now and then, to see whether the path test is doing anything
         static int probes = 0, withPoint = 0, fallbacks = 0, skippedPoints = 0;
