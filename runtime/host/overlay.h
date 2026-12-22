@@ -47,6 +47,9 @@ void setHudHidden(bool hidden);
 // tanX / tanY: where the hook point is on the screen, as view-space x/z and y/z (the vertical field of view
 // is 48 degrees); hasPosition false puts the ring above the middle of the screen.
 void setHookMarker(bool available, bool hasPosition = false, float tanX = 0, float tanY = 0);
+// With the distance to the point and the reach of the hook (units; distance < 0 = unknown) the marker grows as the player gets
+// closer, shrinks and dims as it moves away, and fades in and out instead of switching on and off.
+void setHookMarkerRange(float distance, float reach);
 
 // Window messages the menu posts to the window thread.
 constexpr UINT kMessageMenu = WM_APP + 2;        // menu opened or closed

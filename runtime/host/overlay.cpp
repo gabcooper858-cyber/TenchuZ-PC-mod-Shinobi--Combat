@@ -835,22 +835,54 @@ void drawPostureBars() {
 std::atomic<bool> g_hookMarker{false};
 std::atomic<bool> g_hookMarkerHasPos{false};
 std::atomic<float> g_hookTanX{0}, g_hookTanY{0};
+std::atomic<float> g_hookDistance{-1.0f}, g_hookReach{0.0f};
+std::atomic<bool> g_hookFading{false};  // the marker is still fading out after the point is gone
 void drawHookMarker() {
     const ImGuiIO& io = ImGui::GetIO();
-    ImVec2 c(io.DisplaySize.x * 0.5f, io.DisplaySize.y * 0.36f);
-    if (g_hookMarkerHasPos.load(std::memory_order_relaxed)) {
-        const float k = io.DisplaySize.y * 0.5f / 0.4452869f;  // tan(24 degrees)
-        c = ImVec2(io.DisplaySize.x * 0.5f + g_hookTanX.load(std::memory_order_relaxed) * k,
-                   io.DisplaySize.y * 0.5f - g_hookTanY.load(std::memory_order_relaxed) * k);
-        c.x = std::clamp(c.x, io.DisplaySize.x * 0.05f, io.DisplaySize.x * 0.95f);
-        c.y = std::clamp(c.y, io.DisplaySize.y * 0.05f, io.DisplaySize.y * 0.95f);
+    static float s_alpha = 0.0f, s_close = 1.0f, s_time = 0.0f;
+    static ImVec2 s_pos(0, 0);
+    static bool s_havePos = false;
+    const float dt = std::min(0.1f, std::max(0.0f, io.DeltaTime));
+    const bool want = g_hookMarker.load(std::memory_order_relaxed);
+    // How near the point is: 1 within a quarter of the reach, 0 at the reach (the hook cannot use a point farther than that).
+    float closeTarget = 1.0f;
+    const float dist = g_hookDistance.load(std::memory_order_relaxed), reach = g_hookReach.load(std::memory_order_relaxed);
+    if (want && dist >= 0.0f && reach > 100.0f) closeTarget = std::clamp(1.0f - (dist - 0.25f * reach) / (0.75f * reach), 0.0f, 1.0f);
+    if (want) {
+        ImVec2 c(io.DisplaySize.x * 0.5f, io.DisplaySize.y * 0.36f);
+        if (g_hookMarkerHasPos.load(std::memory_order_relaxed)) {
+            const float k = io.DisplaySize.y * 0.5f / 0.4452869f;  // tan(24 degrees)
+            c = ImVec2(io.DisplaySize.x * 0.5f + g_hookTanX.load(std::memory_order_relaxed) * k,
+                       io.DisplaySize.y * 0.5f - g_hookTanY.load(std::memory_order_relaxed) * k);
+            c.x = std::clamp(c.x, io.DisplaySize.x * 0.05f, io.DisplaySize.x * 0.95f);
+            c.y = std::clamp(c.y, io.DisplaySize.y * 0.05f, io.DisplaySize.y * 0.95f);
+        }
+        if (!s_havePos || s_alpha < 0.02f) { s_pos = c; s_close = closeTarget; }  // appears where the point is
+        s_pos = c;
+        s_havePos = true;
+        s_close += (closeTarget - s_close) * (1.0f - std::exp(-8.0f * dt));
     }
-    const float r = io.DisplaySize.y * 0.022f;
+    s_alpha += ((want ? 1.0f : 0.0f) - s_alpha) * (1.0f - std::exp(-(want ? 14.0f : 6.0f) * dt));
+    s_time += dt;
+    if (!want && s_alpha < 0.02f) { s_alpha = 0.0f; g_hookFading.store(false, std::memory_order_relaxed); return; }
+    g_hookFading.store(!want, std::memory_order_relaxed);
+    // Far: small and dim; near: large, bright and with a slow pulse (the hook can be used).
+    const float scale = 0.55f + 0.75f * s_close;
+    const float pulse = s_close > 0.7f ? 1.0f + 0.05f * std::sin(s_time * 6.0f) : 1.0f;
+    const float r = io.DisplaySize.y * 0.022f * scale * pulse;
+    const float a = s_alpha * (0.45f + 0.55f * s_close);
+    const ImVec2 c = s_pos;
+    auto col = [&](int r8, int g8, int b8, float base) { return IM_COL32(r8, g8, b8, int(std::clamp(base * a, 0.0f, 1.0f) * 255.0f)); };
     ImDrawList* d = ImGui::GetForegroundDrawList();
-    d->AddCircle(c, r, IM_COL32(0, 0, 0, 170), 32, 4.0f);
-    d->AddCircle(c, r, IM_COL32(255, 255, 255, 235), 32, 2.0f);
+    d->AddCircle(c, r, col(0, 0, 0, 0.67f), 32, 4.0f);
+    d->AddCircle(c, r, col(255, 255, 255, 0.92f), 32, 2.0f);
+    if (s_close > 0.55f) {  // close enough: a second, expanding ring
+        const float ph = std::fmod(s_time * 1.3f, 1.0f);
+        const float k2 = (s_close - 0.55f) / 0.45f;
+        d->AddCircle(c, r * (1.0f + 0.7f * ph), col(255, 255, 255, 0.5f * (1.0f - ph) * k2), 32, 1.5f);
+    }
     d->AddQuadFilled(ImVec2(c.x, c.y - r * 0.45f), ImVec2(c.x + r * 0.45f, c.y), ImVec2(c.x, c.y + r * 0.45f),
-                     ImVec2(c.x - r * 0.45f, c.y), IM_COL32(255, 255, 255, 235));
+                     ImVec2(c.x - r * 0.45f, c.y), col(255, 255, 255, 0.92f));
 }
 
 // A text field bound to a std::string (ImGui edits a fixed buffer).
@@ -1665,6 +1697,10 @@ bool filterGamePad(uint16_t& buttons) {
     return false;
 }
 bool hudHidden() { return g_hudHidden; }
+void setHookMarkerRange(float distance, float reach) {
+    g_hookDistance.store(distance, std::memory_order_relaxed);
+    g_hookReach.store(reach, std::memory_order_relaxed);
+}
 void setHookMarker(bool available, bool hasPosition, float tanX, float tanY) {
     g_hookTanX.store(tanX, std::memory_order_relaxed);
     g_hookTanY.store(tanY, std::memory_order_relaxed);
@@ -1773,7 +1809,7 @@ void render(ID3D11RenderTargetView* target, float fps) {
         noticeText = g_hudHidden ? "HUD hidden (F9 or Start shows it)" : "HUD shown";
         notice = true;
     }
-    const bool marker = !g_open && !g_hudHidden && g_hookMarker.load(std::memory_order_relaxed);
+    const bool marker = !g_open && !g_hudHidden && (g_hookMarker.load(std::memory_order_relaxed) || g_hookFading.load(std::memory_order_relaxed));
     const bool bars = !g_open && !g_hudHidden;
     if (!g_open && !showFps && !notice && !marker && !bars) return;
     std::lock_guard lock(g_mutex);

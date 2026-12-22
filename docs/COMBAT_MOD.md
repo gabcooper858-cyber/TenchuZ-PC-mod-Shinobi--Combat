@@ -264,3 +264,14 @@ animations), which is why the log is needed.
   (parallel to the chest ray), and a hit clearly short of where the wall should be (130 units) marks the point as blocked: an eave
   that the chest passes can still catch the feet or the head. Blocked points are skipped as before (and offered only if nothing
   else is reachable). The `[hook] point search` line in the log counts them.
+
+## v34: facing in the air, and a marker that follows the distance
+- Facing: the v33 log has no `[face]` line at all, so the strict check on the orientation rows (unit length, level forward row) failed on every
+  pull and the character never turned: backward or sideways pulls in the air. The check now accepts any row of a plausible length (0.5-2)
+  and keeps the rows' scale, turns at 24 rad/s, and logs `[face] cannot turn the character: rows ...` (at most every 5 s) when it still
+  cannot, `[face] orientation rows accepted ...` (with the yaw field +0xDA0 next to the rows' angle) when it can, and `[face] the game
+  rewrote the orientation` if the game turns it back after a write. Those lines say which of the three it is.
+- Marker: it grows as the player gets closer (1x at a quarter of the reach, 0.55x at the reach) and dims and shrinks as it moves away, a slow
+  pulse and an expanding ring when it is close, a fade in (0.07 s) and a fade out (0.17 s) instead of switching on and off, and a 0.25 s
+  hold so a probe that misses for a moment does not blink it. A point farther than the reach is not found by the game's test, so the marker
+  is gone there and comes back with the same fade when the player is close enough again.

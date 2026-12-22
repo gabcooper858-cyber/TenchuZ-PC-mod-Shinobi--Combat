@@ -637,8 +637,13 @@ void hookAssistProbe(PPCContext& ctx, uint8_t* base) {
                     for (int i = 0; i < 4; ++i) { store32(player + 4416 + 4 * i, saveA[i]); store32(player + 5200 + 4 * i, saveB[i]); }
             }
         }
-        changed = available != shown;
-        shown = available;
+        // A short hold: a probe that misses for a moment (a column of the scan between two walls) does not blink the marker.
+        static int64_t lastFoundMs = 0;
+        const int64_t nowMs = int64_t(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count());
+        if (available) lastFoundMs = nowMs;
+        const bool display = available || (shown && nowMs - lastFoundMs < 250);
+        changed = display != shown;
+        shown = display;
     }
     if (shown) {
         float tx = 0, ty = 0;
@@ -652,6 +657,16 @@ void hookAssistProbe(PPCContext& ctx, uint8_t* base) {
                  "side %d -> screen %s tan (%.3f, %.3f)", point[0], point[1], point[2], g_shownCamera[0], g_shownCamera[1],
                  g_shownCamera[2], g_shownCamera[4], g_shownCamera[5], g_shownCamera[6], pl ? loadFloat(pl + 0x70) : 0.0f,
                  pl ? loadFloat(pl + 0x74) : 0.0f, pl ? loadFloat(pl + 0x78) : 0.0f, plugins::rightSign(), has ? "yes" : "no", tx, ty);
+        }
+        {   // how far the point is, and how far the hook reaches (the plugin scales the game's squared reach constant)
+            const uint32_t pl = load32(0x82B58A58);
+            const float reach2 = loadFloat(0x820242BC);
+            float dist = -1.0f;
+            if (pl) {
+                const float ex = point[0] - loadFloat(pl + 0x70), ey = point[1] - (loadFloat(pl + 0x74) + 120.0f), ez = point[2] - loadFloat(pl + 0x78);
+                dist = std::sqrt(ex * ex + ey * ey + ez * ez);
+            }
+            host::overlay::setHookMarkerRange(dist, reach2 > 1.0e4f && reach2 < 1.0e8f ? std::sqrt(reach2) : 0.0f);
         }
         host::overlay::setHookMarker(!has || onScreen, has, tx, ty);  // not drawn while the point is out of view
     } else if (changed) {

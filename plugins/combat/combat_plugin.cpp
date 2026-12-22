@@ -1083,37 +1083,73 @@ void holdMotion(int logical) {
 // Turns the character toward the ground-plane direction (dx, dz) by writing the rows of its orientation matrix, but only
 // where they look like one (unit length, level): rows at +0x40 right, +0x50 up, +0x60 forward, mirrored at +0xD50...; the
 // first valid use is logged. The left stick is driven toward the same direction as well (faceStick).
-bool rowOk(uint32_t at, bool level) {
+// Length of an orientation row (0 when it is not a finite number).
+float rowLen(uint32_t at) {
     const float x = loadFloat(at), y = loadFloat(at + 4), z = loadFloat(at + 8);
     const float n = std::sqrt(x * x + y * y + z * z);
-    return n > 0.9f && n < 1.1f && (!level || std::fabs(y) < 0.35f);
+    return std::isfinite(n) ? n : 0.0f;
 }
+bool rowOk(uint32_t at, bool level) {
+    const float n = rowLen(at);
+    return n > 0.9f && n < 1.1f && (!level || std::fabs(loadFloat(at + 4)) < 0.35f * n);
+}
+// Turns the character toward (dx, dz) at 24 rad/s by writing its orientation rows (right +0x40, up +0x50, forward +0x60 and the
+// copies at +0xD50/+0xD70). v33's log never printed the [face] line: the strict check (unit length rows, a level forward row)
+// failed on every pull, so the character never turned. Now any row of a plausible length is accepted (its scale is kept), and
+// when the check still fails, or when the game rewrites what was written, the log says what the rows were.
 void faceDirection(float dx, float dz, float dt) {
     if (!config().hookFace) return;
     const uint32_t pl = player();
-    if (!pl || !rowOk(pl + 0x60, true) || !rowOk(pl + 0x50, false)) return;
+    if (!pl) return;
+    static float lastWrite[2] = {0, 0};
+    static bool haveWrite = false;
+    static int rewrites = 0;
+    static int64_t lastFailMs = -100000;
+    const float l40 = rowLen(pl + 0x40), l50 = rowLen(pl + 0x50), l60 = rowLen(pl + 0x60);
     float fx = loadFloat(pl + 0x60), fz = loadFloat(pl + 0x68);
     const float fn = std::sqrt(fx * fx + fz * fz);
-    if (fn < 0.2f) return;
+    const bool plausible = l40 > 0.5f && l40 < 2.0f && l50 > 0.5f && l50 < 2.0f && l60 > 0.5f && l60 < 2.0f && fn > 0.15f * l60;
+    if (!plausible) {
+        const int64_t now = nowMs();
+        if (now - lastFailMs > 5000) {
+            lastFailMs = now;
+            logf("[face] cannot turn the character: rows right (%.2f, %.2f, %.2f) up (%.2f, %.2f, %.2f) forward (%.2f, %.2f, %.2f), yaw +0xDA0 = %.3f, +0x10DC = %.3f",
+                 loadFloat(pl + 0x40), loadFloat(pl + 0x44), loadFloat(pl + 0x48), loadFloat(pl + 0x50), loadFloat(pl + 0x54), loadFloat(pl + 0x58),
+                 loadFloat(pl + 0x60), loadFloat(pl + 0x64), loadFloat(pl + 0x68), loadFloat(pl + 0xDA0), loadFloat(pl + 0x10DC));
+        }
+        haveWrite = false;
+        return;
+    }
     fx /= fn; fz /= fn;
+    if (haveWrite && rewrites < 3 && fx * lastWrite[0] + fz * lastWrite[1] < 0.9f) {  // the game turned it back
+        ++rewrites;
+        logf("[face] the game rewrote the orientation: wrote forward (%.2f, %.2f), found (%.2f, %.2f)", lastWrite[0], lastWrite[1], fx, fz);
+    }
     const float cur = std::atan2(fx, fz), want = std::atan2(dx, dz);
     float d = want - cur;
     while (d > 3.14159265f) d -= 6.2831853f;
     while (d < -3.14159265f) d += 6.2831853f;
-    const float step = 18.0f * dt;  // radians per second: a quick turn, not a snap
+    const float step = 24.0f * dt;  // radians per second: a quick turn, not a snap (180 degrees in about 0.13 s)
     const float ang = cur + (std::fabs(d) <= step ? d : (d > 0 ? step : -step));
     const float nx = std::sin(ang), nz = std::cos(ang);
     // right = up x forward; keep the handedness the game's own rows have
     float rx = nz, rz = -nx;
-    if (rowOk(pl + 0x40, true) && loadFloat(pl + 0x40) * rx + loadFloat(pl + 0x48) * rz < 0.0f) { rx = -rx; rz = -rz; }
+    if (loadFloat(pl + 0x40) * rx + loadFloat(pl + 0x48) * rz < 0.0f) { rx = -rx; rz = -rz; }
     static bool logged = false;
-    if (!logged) { logged = true; logf("[face] orientation rows look valid: forward (%.2f, %.2f, %.2f), writing them while the hook turns the character", loadFloat(pl + 0x60), loadFloat(pl + 0x64), loadFloat(pl + 0x68)); }
-    storeFloat(pl + 0x40, rx); storeFloat(pl + 0x44, 0.0f); storeFloat(pl + 0x48, rz);
-    storeFloat(pl + 0x60, nx); storeFloat(pl + 0x64, 0.0f); storeFloat(pl + 0x68, nz);
-    if (rowOk(pl + 0xD70, true) && rowOk(pl + 0xD50, true)) {
-        storeFloat(pl + 0xD50, rx); storeFloat(pl + 0xD54, 0.0f); storeFloat(pl + 0xD58, rz);
-        storeFloat(pl + 0xD70, nx); storeFloat(pl + 0xD74, 0.0f); storeFloat(pl + 0xD78, nz);
+    if (!logged) {
+        logged = true;
+        logf("[face] orientation rows accepted: forward (%.2f, %.2f, %.2f) length %.2f, yaw +0xDA0 = %.3f (the forward row's angle is %.3f); writing them while the hook turns the character",
+             loadFloat(pl + 0x60), loadFloat(pl + 0x64), loadFloat(pl + 0x68), l60, loadFloat(pl + 0xDA0), cur);
     }
+    storeFloat(pl + 0x40, rx * l40); storeFloat(pl + 0x44, 0.0f); storeFloat(pl + 0x48, rz * l40);
+    storeFloat(pl + 0x60, nx * l60); storeFloat(pl + 0x64, 0.0f); storeFloat(pl + 0x68, nz * l60);
+    const float m50 = rowLen(pl + 0xD50), m70 = rowLen(pl + 0xD70);
+    if (m50 > 0.5f && m50 < 2.0f && m70 > 0.5f && m70 < 2.0f) {
+        storeFloat(pl + 0xD50, rx * m50); storeFloat(pl + 0xD54, 0.0f); storeFloat(pl + 0xD58, rz * m50);
+        storeFloat(pl + 0xD70, nx * m70); storeFloat(pl + 0xD74, 0.0f); storeFloat(pl + 0xD78, nz * m70);
+    }
+    lastWrite[0] = nx; lastWrite[1] = nz;
+    haveWrite = true;
 }
 
 void endPull(const char* why = "done") {
