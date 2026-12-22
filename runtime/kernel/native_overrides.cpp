@@ -17,6 +17,7 @@
 #include <atomic>
 #include <chrono>
 #include <cmath>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <unordered_map>
@@ -423,6 +424,62 @@ bool hookFan(PPCContext& ctx, uint8_t* base, uint32_t player, PPCFunc* verdict, 
     return found;
 }
 }  // namespace
+
+// ---- Collision ray study (diagnostic) ----------------------------------------------------------------------------
+// sub_823DC650 is the game's scene ray cast (the hook verdict calls it with r3 = a result buffer, r4 = 0, r5 = 1, r6 = 0;
+// the ray itself arrives in vector registers). To build the plugin's own collision test the ABI has to be known, so the first
+// calls are logged with the arguments, the vector registers that hold plausible coordinates and the result buffer, next to
+// the player and camera positions: "[ray] ..." lines in TenchuZ.log. Limited to a few dozen lines per session.
+namespace {
+std::atomic<int> g_rayLogs{0};
+}  // namespace
+
+TZ_OVERRIDE(823DC650) {
+    const int logged = g_rayLogs.load(std::memory_order_relaxed);
+    if (logged >= 60) { __imp__sub_823DC650(ctx, base); return; }
+    const uint32_t caller = uint32_t(ctx.lr);
+    const uint32_t out = ctx.r3.u32;
+    const bool fromVerdict = caller >= 0x82363860 && caller < 0x82363A38;
+    if (!fromVerdict && logged >= 40) { __imp__sub_823DC650(ctx, base); return; }  // keep room for the verdict's calls
+    g_rayLogs.fetch_add(1);
+    // Vector registers in, before the call (the ones that look like coordinates or directions).
+    char vecs[700];
+    size_t used = 0;
+    vecs[0] = 0;
+    int shown = 0;
+    auto dumpV = [&](int idx, const PPCVRegister& v) {
+        bool plausible = true, any = false;
+        for (int i = 0; i < 4; ++i) {
+            const float f = v.f32[i];
+            if (!(std::fabs(f) < 1.0e6f)) plausible = false;
+            if (f != 0.0f) any = true;
+        }
+        if (!plausible || !any || shown >= 8 || used + 90 > sizeof(vecs)) return;
+        ++shown;
+        used += size_t(std::snprintf(vecs + used, sizeof(vecs) - used, " v%d(%.1f,%.1f,%.1f,%.1f)", idx, v.f32[0], v.f32[1], v.f32[2], v.f32[3]));
+    };
+    dumpV(0, ctx.v0); dumpV(1, ctx.v1); dumpV(2, ctx.v2); dumpV(3, ctx.v3); dumpV(4, ctx.v4); dumpV(5, ctx.v5);
+    dumpV(6, ctx.v6); dumpV(7, ctx.v7); dumpV(8, ctx.v8); dumpV(9, ctx.v9); dumpV(10, ctx.v10); dumpV(11, ctx.v11);
+    dumpV(12, ctx.v12); dumpV(13, ctx.v13); dumpV(62, ctx.v62); dumpV(63, ctx.v63);
+    const uint32_t player = load32(0x82B58A58);
+    logf("[ray] call %d caller %08X r3 %08X r4 %u r5 %u r6 %u | player (%.0f, %.0f, %.0f) camera eye (%.0f, %.0f, %.0f) target (%.0f, %.0f, %.0f) | in:%s",
+         logged, caller, out, ctx.r4.u32, ctx.r5.u32, ctx.r6.u32, player ? loadFloat(player + 0x70) : 0.0f, player ? loadFloat(player + 0x74) : 0.0f,
+         player ? loadFloat(player + 0x78) : 0.0f, g_shownCamera[0], g_shownCamera[1], g_shownCamera[2], g_shownCamera[4], g_shownCamera[5],
+         g_shownCamera[6], vecs);
+    __imp__sub_823DC650(ctx, base);
+    char words[700];
+    size_t w = 0;
+    words[0] = 0;
+    if (out) {
+        for (uint32_t i = 0; i < 0x80 && w + 40 < sizeof(words); i += 4) {
+            const uint32_t bits = load32(out + i);
+            float f;
+            std::memcpy(&f, &bits, 4);
+            w += size_t(std::snprintf(words + w, sizeof(words) - w, " +%02X:%s%g", i, std::fabs(f) < 1.0e6f && std::fabs(f) > 1.0e-6f ? "" : "#", std::fabs(f) < 1.0e6f && std::fabs(f) > 1.0e-6f ? double(f) : double(bits)));
+        }
+    }
+    logf("[ray]   -> r3 %u, result buffer:%s", ctx.r3.u32 & 0xFF, words);
+}
 
 TZ_OVERRIDE(82363860) {
     // The fan only runs while the hook macro is active; other aimed items (shurikens...) keep the game's own verdict.

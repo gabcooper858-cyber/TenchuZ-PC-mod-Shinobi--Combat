@@ -243,3 +243,12 @@ animations), which is why the log is needed.
   `[hook-native] the game did not start the hook`). `hook_native = false` always uses the own pull.
 - The log shows every state change (`[hook-native] state N at T s, player at ...`) and the end (`end (done) after T s`). Holding the hook
   button when the zip ends still flings (the same hop as the own pull).
+
+## v32: what the v30 log showed
+- On the ground the game's own hook works: throw (state 34), zip (35) to the point, then the hang state 32 or a fall. The throw state waits a
+  fixed 2 s (a timer at player+0x10E8, compared with 2000 ms by the handler at 0x82364654), which is the long pause before the zip.
+  `hook_native_wait` (default: from the distance, 0.25-0.6 s) lets the zip go earlier by setting that timer past 2000.
+- In the air the game never accepts its own hook (state 15 within 0.03 s in every air attempt), so the plugin's own pull now starts at once
+  instead of after a 0.45 s fall. State 13 counts as air too.
+- The `[ray]` lines need the module rebuilt: `config/overrides.txt` gained 823DC650 in v31, and a log with 263 host functions and no
+  `[ray]` lines is from a module built before it.

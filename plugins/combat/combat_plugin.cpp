@@ -110,6 +110,7 @@ struct Config {
     float hookFlingUp = 330.0f;
     bool hookFace = true;            // the character always faces the way it is going during the hook
     bool hookNative = true;          // use the game's own hook states (throw + zip, its collision, animations and facing)
+    float hookNativeWait = -1.0f;    // ground: seconds in the throw state before the zip (-1 = from the distance; the game's own is a fixed 2 s)
     float hookNativeSpeed = 1500.0f; // ... with this zip speed (units/s; the game's own is about 727)
     float hookAirTurn = 10.0f;      // air: how fast the velocity follows the point (1/s; higher = sharper turn)
     bool hookPathCheck = true;      // the runtime only offers hook points whose path from the player is clear
@@ -260,6 +261,9 @@ hook_air_turn = 10
 ; which). false = always the plugin's own pull. hook_native_speed = zip speed in units/s (the game's own is about 727).
 hook_native = true
 hook_native_speed = 1500
+; The game's throw waits a fixed 2 s before the zip starts (a timer at player+0x10E8). The plugin shortens it to the time the hook
+; needs to reach the point (distance / hook_rope_speed + 0.12 s, between 0.25 and 0.6 s). Set seconds here to force a value.
+hook_native_wait = -1
 ; Pull animation when thrown from the air (284 = the game's flagged variant; 282 = same as on the ground).
 hook_motion_pull_air = 284
 ; Ground: the character stays on the ground while the hook flies out (speed in units/s), then is pulled.
@@ -371,6 +375,7 @@ void load() {
         else if (key == "hook_fling_up") c.hookFlingUp = std::clamp(parseFloat(value, c.hookFlingUp), 0.0f, 1200.0f);
         else if (key == "hook_face") c.hookFace = parseBool(value, c.hookFace);
         else if (key == "hook_native") c.hookNative = parseBool(value, c.hookNative);
+        else if (key == "hook_native_wait") c.hookNativeWait = std::clamp(parseFloat(value, c.hookNativeWait), -1.0f, 2.0f);
         else if (key == "hook_native_speed") c.hookNativeSpeed = std::clamp(parseFloat(value, c.hookNativeSpeed), 300.0f, 4000.0f);
         else if (key == "hook_air_turn") c.hookAirTurn = std::clamp(parseFloat(value, c.hookAirTurn), 2.0f, 40.0f);
         else if (key == "hook_path_check") c.hookPathCheck = parseBool(value, c.hookPathCheck);
@@ -1002,6 +1007,8 @@ struct Pull {
     uint32_t nativeLastState = 0xFFFFFFFF;
     uint32_t zipSpeedBits = 0;
     float nativePt[3] = {0, 0, 0};
+    float nativeWait = 0.4f;        // seconds of the game's throw state before the zip is let go
+    bool nativeSkipped = false;
     float lastTravel[2] = {0, 1};   // ground-plane direction of the last travel (the hop continues it)
 } g_pull;
 constexpr uint32_t kGravityAddr = 0x8200E600;
@@ -1166,7 +1173,7 @@ void startOwn(const float* pt) {
         }
     }
     g_pull.prevMotion = load32(pl + 0xE34);
-    const bool air = g_pull.startState == 11 || g_pull.startState == 12 || g_pull.startState == 15;
+    const bool air = g_pull.startState == 11 || g_pull.startState == 12 || g_pull.startState == 13 || g_pull.startState == 15;
     g_pull.air = air && c.hookAirMomentum;
     if (g_pull.air) {   // in the air the pull starts from the speed the player already has
         float sp = 0.0f;
@@ -1224,7 +1231,10 @@ void startPull() {
     if (!g_api->hookPoint || !g_api->hookPoint(pt)) { logf("[hook-own] no hook point in view (look up at a wall or ledge)"); return; }
     const Config& c = config();
     const float dx0 = pt[0] - loadFloat(pl + 0x70), dz0 = pt[2] - loadFloat(pl + 0x78);
-    if (!c.hookNative || !g_api->setState || std::sqrt(dx0 * dx0 + dz0 * dz0) < 40.0f) { startOwn(pt); return; }
+    const uint32_t s0 = load32(pl + 0x1220);
+    const bool inAir = s0 == 11 || s0 == 12 || s0 == 13 || s0 == 15;
+    // In the air the game refuses its own hook (the log: state 15 within 0.03 s, every time), so the plugin's own pull starts at once.
+    if (!c.hookNative || inAir || !g_api->setState || std::sqrt(dx0 * dx0 + dz0 * dz0) < 40.0f) { startOwn(pt); return; }
     // The game's own hook: the point goes where its verdict stores it (+0x1140 and +0x1450), then the throw state (34); the
     // game's handlers play the animations, zip with its own collision and face the character.
     for (int i = 0; i < 3; ++i) { storeFloat(pl + 0x1140 + 4 * i, pt[i]); storeFloat(pl + 0x1450 + 4 * i, pt[i]); }
@@ -1235,6 +1245,12 @@ void startPull() {
     g_pull.nativeSeen = false;
     g_pull.nativeT = 0.0;
     g_pull.nativeLastState = 0xFFFFFFFF;
+    g_pull.nativeSkipped = false;
+    {
+        const float dxp = pt[0] - loadFloat(pl + 0x70), dyp = pt[1] - loadFloat(pl + 0x74), dzp = pt[2] - loadFloat(pl + 0x78);
+        const float d = std::sqrt(dxp * dxp + dyp * dyp + dzp * dzp);
+        g_pull.nativeWait = c.hookNativeWait >= 0.0f ? c.hookNativeWait : std::clamp(d / c.hookRopeSpeed + 0.12f, 0.25f, 0.6f);
+    }
     g_pull.lastMs = g_pull.startMs = nowMs();
     g_pull.fromAir = false;
     g_pull.active = true;
@@ -1251,6 +1267,12 @@ void nativeFrame(uint32_t pl, double dt) {
         logf("[hook-native] state %u at %.2f s, player at (%.0f, %.0f, %.0f)", st, g_pull.nativeT, loadFloat(pl + 0x70), loadFloat(pl + 0x74), loadFloat(pl + 0x78));
     }
     if (st == 34 || st == 35) g_pull.nativeSeen = true;
+    // The game's throw state waits until a timer (float at +0x10E8, ms, zeroed by an earlier step of the state) passes 2000 before
+    // the zip starts. Once the hook has had the time it needs, the timer is set past that.
+    if (st == 34 && g_pull.nativeT >= g_pull.nativeWait && !(config().hookNativeWait > 1.99f)) {
+        storeFloat(pl + 0x10E8, 2100.0f);
+        if (!g_pull.nativeSkipped) { g_pull.nativeSkipped = true; logf("[hook-native] throw timer skipped ahead after %.2f s (the game's own wait is 2 s)", g_pull.nativeT); }
+    }
     if (!g_pull.nativeSeen) {
         if (g_pull.nativeT > 0.45) {   // the game did not take it: the plugin's own pull
             float pt[3] = {g_pull.nativePt[0], g_pull.nativePt[1], g_pull.nativePt[2]};
