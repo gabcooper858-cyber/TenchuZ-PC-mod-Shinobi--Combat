@@ -233,3 +233,13 @@ animations), which is why the log is needed.
   where it is going (18 rad/s), only if they look like an orientation (unit length, level); the log says `[face] ...` the first time.
   The left stick is still driven toward the same direction. `hook_face = false` turns the writes off.
 - A pull the game's collision stops backs the player out 35 units (+8 up) and hands it back falling. Stand-off 35, rise 55.
+
+## v30: the game's own hook (collision, animations, facing) with the own pull as a fallback
+- `hook_native = true` (default): the plugin writes the hook point where the game's verdict keeps it (player+0x1140 and +0x1450) and
+  sets the throw state (34). The game's handlers do the rest: the throw (logical 281), the zip with its own collision (the handler
+  at 0x82364DA0 sets the frame's move vector at +0xD60 from the direction to the point and its own yaw at +0xDA0), the animations and
+  the arrival. The zip speed (0x820242D4, units per ms) is set to `hook_native_speed`/1000 for the hook and restored after.
+- If the state does not become 34 or 35 within 0.45 s the plugin's own pull takes over from the same point (the log says
+  `[hook-native] the game did not start the hook`). `hook_native = false` always uses the own pull.
+- The log shows every state change (`[hook-native] state N at T s, player at ...`) and the end (`end (done) after T s`). Holding the hook
+  button when the zip ends still flings (the same hop as the own pull).

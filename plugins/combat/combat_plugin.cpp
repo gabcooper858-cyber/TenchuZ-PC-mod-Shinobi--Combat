@@ -109,6 +109,8 @@ struct Config {
     float hookFlingForward = 650.0f; // fling (button held): forward speed, then the game's gravity
     float hookFlingUp = 330.0f;
     bool hookFace = true;            // the character always faces the way it is going during the hook
+    bool hookNative = true;          // use the game's own hook states (throw + zip, its collision, animations and facing)
+    float hookNativeSpeed = 1500.0f; // ... with this zip speed (units/s; the game's own is about 727)
     float hookAirTurn = 10.0f;      // air: how fast the velocity follows the point (1/s; higher = sharper turn)
     bool hookPathCheck = true;      // the runtime only offers hook points whose path from the player is clear
     bool hookInAir = false;       // experimental: lets the hook be aimed while jumping or falling
@@ -253,6 +255,11 @@ hook_arrive_sec = -1
 ; higher turns sharper). false = the old straight line from a standstill.
 hook_air_momentum = true
 hook_air_turn = 10
+; The hook runs through the game's OWN states (throw, then the zip with its collision, animations and facing); the plugin
+; only hands it the point. If the game does not start it within 0.45 s the plugin's own pull below takes over (the log says
+; which). false = always the plugin's own pull. hook_native_speed = zip speed in units/s (the game's own is about 727).
+hook_native = true
+hook_native_speed = 1500
 ; Pull animation when thrown from the air (284 = the game's flagged variant; 282 = same as on the ground).
 hook_motion_pull_air = 284
 ; Ground: the character stays on the ground while the hook flies out (speed in units/s), then is pulled.
@@ -363,6 +370,8 @@ void load() {
         else if (key == "hook_fling_forward") c.hookFlingForward = std::clamp(parseFloat(value, c.hookFlingForward), 0.0f, 2000.0f);
         else if (key == "hook_fling_up") c.hookFlingUp = std::clamp(parseFloat(value, c.hookFlingUp), 0.0f, 1200.0f);
         else if (key == "hook_face") c.hookFace = parseBool(value, c.hookFace);
+        else if (key == "hook_native") c.hookNative = parseBool(value, c.hookNative);
+        else if (key == "hook_native_speed") c.hookNativeSpeed = std::clamp(parseFloat(value, c.hookNativeSpeed), 300.0f, 4000.0f);
         else if (key == "hook_air_turn") c.hookAirTurn = std::clamp(parseFloat(value, c.hookAirTurn), 2.0f, 40.0f);
         else if (key == "hook_path_check") c.hookPathCheck = parseBool(value, c.hookPathCheck);
         else if (key == "hook_in_air") c.hookInAir = parseBool(value, c.hookInAir);
@@ -987,6 +996,12 @@ struct Pull {
     float coastTime = 0.0f;         // PullLaunch: how long the hop lasts
     float coastVel[3] = {0, 0, 0};
     int64_t lastMotionReqMs = 0;
+    bool native = false;            // the game's own hook states are running (nothing is written by the plugin)
+    bool nativeSeen = false;        // the state became 34 or 35
+    double nativeT = 0.0;
+    uint32_t nativeLastState = 0xFFFFFFFF;
+    uint32_t zipSpeedBits = 0;
+    float nativePt[3] = {0, 0, 0};
     float lastTravel[2] = {0, 1};   // ground-plane direction of the last travel (the hop continues it)
 } g_pull;
 constexpr uint32_t kGravityAddr = 0x8200E600;
@@ -1108,11 +1123,9 @@ void endPull(const char* why = "done") {
     g_pullActive.store(false);
 }
 
-void startPull() {
+void startOwn(const float* pt) {
     const uint32_t pl = player();
     if (!pl || g_pull.active) return;
-    float pt[3];
-    if (!g_api->hookPoint || !g_api->hookPoint(pt)) { logf("[hook-own] no hook point in view (look up at a wall or ledge)"); return; }
     const float px = loadFloat(pl + 0x70), py = loadFloat(pl + 0x74), pz = loadFloat(pl + 0x78);
     float dx = pt[0] - px, dz = pt[2] - pz;
     const float h = std::sqrt(dx * dx + dz * dz);
@@ -1190,6 +1203,88 @@ void startPull() {
          g_pull.air ? ", momentum" : "", g_pull.air ? g_pull.v0 : 0.0f, throwLen, pullLen, g_pull.throwSec, g_pull.arriveSec);
 }
 
+void startHop(float dx, float dz, float forward, float up, const char* what);
+constexpr uint32_t kZipSpeedAddr = 0x820242D4;  // the game's own zip speed (units per ms)
+
+void endNative(const char* why) {
+    const uint32_t pl = player();
+    if (pl) logf("[hook-native] end (%s) after %.2f s: state %u, player at (%.0f, %.0f, %.0f)", why, g_pull.nativeT, load32(pl + 0x1220),
+                 loadFloat(pl + 0x70), loadFloat(pl + 0x74), loadFloat(pl + 0x78));
+    if (g_pull.zipSpeedBits) store32(kZipSpeedAddr, g_pull.zipSpeedBits);
+    g_pull.zipSpeedBits = 0;
+    g_pull.native = false;
+    g_pull.active = false;
+    g_pullActive.store(false);
+}
+
+void startPull() {
+    const uint32_t pl = player();
+    if (!pl || g_pull.active) return;
+    float pt[3];
+    if (!g_api->hookPoint || !g_api->hookPoint(pt)) { logf("[hook-own] no hook point in view (look up at a wall or ledge)"); return; }
+    const Config& c = config();
+    const float dx0 = pt[0] - loadFloat(pl + 0x70), dz0 = pt[2] - loadFloat(pl + 0x78);
+    if (!c.hookNative || !g_api->setState || std::sqrt(dx0 * dx0 + dz0 * dz0) < 40.0f) { startOwn(pt); return; }
+    // The game's own hook: the point goes where its verdict stores it (+0x1140 and +0x1450), then the throw state (34); the
+    // game's handlers play the animations, zip with its own collision and face the character.
+    for (int i = 0; i < 3; ++i) { storeFloat(pl + 0x1140 + 4 * i, pt[i]); storeFloat(pl + 0x1450 + 4 * i, pt[i]); }
+    g_pull.zipSpeedBits = load32(kZipSpeedAddr);
+    storeFloat(kZipSpeedAddr, c.hookNativeSpeed / 1000.0f);
+    for (int i = 0; i < 3; ++i) g_pull.nativePt[i] = pt[i];
+    g_pull.native = true;
+    g_pull.nativeSeen = false;
+    g_pull.nativeT = 0.0;
+    g_pull.nativeLastState = 0xFFFFFFFF;
+    g_pull.lastMs = g_pull.startMs = nowMs();
+    g_pull.fromAir = false;
+    g_pull.active = true;
+    g_pullActive.store(true);
+    g_api->setState(34);
+    logf("[hook-native] point (%.0f, %.0f, %.0f), state %u -> 34, zip speed %.0f/s", pt[0], pt[1], pt[2], load32(pl + 0x1220), c.hookNativeSpeed);
+}
+
+void nativeFrame(uint32_t pl, double dt) {
+    g_pull.nativeT += dt;
+    const uint32_t st = load32(pl + 0x1220);
+    if (st != g_pull.nativeLastState) {
+        g_pull.nativeLastState = st;
+        logf("[hook-native] state %u at %.2f s, player at (%.0f, %.0f, %.0f)", st, g_pull.nativeT, loadFloat(pl + 0x70), loadFloat(pl + 0x74), loadFloat(pl + 0x78));
+    }
+    if (st == 34 || st == 35) g_pull.nativeSeen = true;
+    if (!g_pull.nativeSeen) {
+        if (g_pull.nativeT > 0.45) {   // the game did not take it: the plugin's own pull
+            float pt[3] = {g_pull.nativePt[0], g_pull.nativePt[1], g_pull.nativePt[2]};
+            logf("[hook-native] the game did not start the hook in 0.45 s: falling back to the plugin's own pull");
+            endNative("not started");
+            startOwn(pt);
+        }
+        return;
+    }
+    if (st != 34 && st != 35) {
+        const bool held = g_hookBtnHeld.load();
+        endNative("done");
+        if (held) {   // the button still held when the zip ends: fling off like with the own pull
+            const uint32_t p2 = player();
+            if (p2) {
+                float lx = g_stickX, ly = g_stickY;
+                if (std::sqrt(lx * lx + ly * ly) < 0.3f) { lx = 0.0f; ly = 1.0f; }
+                const float fx = g_camForward[0], fz = g_camForward[1], sgn = g_mapScore >= 0.0 ? 1.0f : -1.0f;
+                float dx = ly * fx + lx * sgn * fz, dz = ly * fz + lx * -sgn * fx;
+                const float n = std::sqrt(dx * dx + dz * dz);
+                if (n > 0.01f) { dx /= n; dz /= n; } else { dx = fx; dz = fz; }
+                g_pull.active = true; g_pullActive.store(true);
+                g_pull.gravityBits = load32(kGravityAddr);
+                g_pull.lastMs = nowMs(); g_pull.clock = 0.0; g_pull.phaseT0 = 0.0; g_pull.startMs = nowMs();
+                g_pull.haveWritten = false; g_pull.blockedFrames = 0; g_pull.gravityOff = false; g_pull.fromAir = false;
+                store32(kGravityAddr, 0); g_pull.gravityOff = true;
+                startHop(dx, dz, config().hookFlingForward, config().hookFlingUp, "fling");
+            }
+        }
+        return;
+    }
+    if (g_pull.nativeT > 5.0) endNative("timeout");
+}
+
 // Left-stick direction (camera relative) that makes the character face the ground-plane direction (dx, dz).
 void faceStick(float dx, float dz, TzPad* pad) {
     const float fx = g_camForward[0], fz = g_camForward[1];
@@ -1228,6 +1323,11 @@ void pullFrame() {
     g_pull.lastMs = now;
     const double t = g_pull.clock - g_pull.phaseT0;
     const uint32_t st = pl ? load32(pl + 0x1220) : 0;
+    if (g_pull.native) {
+        if (!pl || st == 36 || !(loadFloat(pl + 0x118C) > 0.0f)) { endNative("state"); return; }
+        nativeFrame(pl, dt);
+        return;
+    }
     if (!pl || st == 36 || !(loadFloat(pl + 0x118C) > 0.0f)) { endPull("state"); return; }
     if (t > 2.0 || now - g_pull.startMs > 4000) { endPull("timeout"); return; }
 
@@ -1565,7 +1665,7 @@ void filterPad(TzPad* pad) {
     }
 
     hookMacro(pad, c);
-    if (g_pullActive.load() && g_pull.phase != PullHang) faceStick(g_pull.dir[0], g_pull.dir[1], pad);
+    if (g_pullActive.load() && !g_pull.native && g_pull.phase != PullHang) faceStick(g_pull.dir[0], g_pull.dir[1], pad);
 
     // Block on LT alone.
     static int64_t ltDownAt = 0;
