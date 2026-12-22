@@ -219,3 +219,17 @@ animations), which is why the log is needed.
   one is still offered, as before. The log has `[hook] point search, last N probes: ...` every 400 probes: the number of
   probes that found a point, how many only had a blocked path, and how many candidates were skipped. If "skipped" stays 0
   the second ray starts where the first one does and the check changes nothing.
+
+## v29: throw on the ground, the game's air animation, a hop instead of a drop, always facing forward
+- Ground: the character stays on the ground while the throw plays and the hook flies out (`hook_rope_speed`, 4000 u/s; the pull
+  starts when the hook has reached the point). Only then does it leave the ground (state 15) and play the pull animation.
+- The plugin keeps the game's own animation playing during the throw, the pull and the arrival (the game's state handlers put their
+  own animation back within a frame, which is why the pull animation was hardly ever seen). Thrown from the air it plays
+  `hook_motion_pull_air` (284, the game's flagged variant) instead of 282; set it to 282 to play the same as on the ground.
+- Arrival and fling are a hop under the game's own gravity (the float at 0x8200E600 is per ms^2: 0.00064 = 640 u/s^2): forward and
+  upward speeds `hook_coast_*` / `hook_fling_*`, handed back to the game just after the top, so the fall starts slowly like after a
+  jump. `hook_coast = false` stops where it arrives.
+- Facing: during the whole hook the orientation rows of the player (+0x40/+0x50/+0x60, mirror +0xD50/+0xD60/+0xD70) are turned toward
+  where it is going (18 rad/s), only if they look like an orientation (unit length, level); the log says `[face] ...` the first time.
+  The left stick is still driven toward the same direction. `hook_face = false` turns the writes off.
+- A pull the game's collision stops backs the player out 35 units (+8 up) and hands it back falling. Stand-off 35, rise 55.
