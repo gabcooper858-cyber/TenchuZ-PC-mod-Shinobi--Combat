@@ -39,6 +39,9 @@ typedef struct TzPluginApi {
     int (*playMotion)(int motion);
     // Sets the player's action state (the game's sub_822CAA18, e.g. 15 = falling). Queued like playMotion.
     int (*setState)(int state);
+    // Length in seconds of a motion of player.m (the game's own animation, read from the disc): 0 = unknown. Check that
+    // `size` covers this field before calling it.
+    float (*motionSeconds)(int motion);
 } TzPluginApi;
 
 typedef struct TzPostureEnemy { float x, y, z, fill, maxLife; } TzPostureEnemy;

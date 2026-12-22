@@ -3,6 +3,7 @@
 #include "host/settings.h"
 #include "kernel/cheats.h"
 #include "kernel/kernel.h"
+#include "kernel/motion_info.h"
 #include "kernel/plugin_api.h"
 
 #include <algorithm>
@@ -83,6 +84,7 @@ void loadAll() {
     api.hookPoint = &plugins::probedHookPoint;
     api.playMotion = &plugins::requestMotion;
     api.setState = &plugins::requestState;
+    api.motionSeconds = &plugins::motionSeconds;
     g_modsDir = host::modsDirectory().string();
     api.modsDirUtf8 = g_modsDir.c_str();
 
@@ -171,6 +173,12 @@ bool hookAssist() {
         if (p.hookAssist && p.hookAssist()) return true;
     return false;
 }
+bool hookPathCheck() {
+    for (const auto& p : all())
+        if (p.hookAssist && (p.hookAssist() & 2)) return true;
+    return false;
+}
+float motionSeconds(int motion) { return motioninfo::seconds(motion); }
 void adjustCamera(float* eye, float* target) {
     for (const auto& p : all())
         if (p.adjustCamera) p.adjustCamera(eye, target);

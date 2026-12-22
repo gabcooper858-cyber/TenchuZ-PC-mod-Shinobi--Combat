@@ -196,3 +196,26 @@ animations), which is why the log is needed.
 - `hook_standoff` (20) and `hook_rise` (45): where the pull ends, in front of the hook point and above it (were fixed).
 - Still missing: a real line-of-sight test from the player to the hook point. The point is found by a ray from the camera,
   and the path from the player can be blocked where the camera's is not.
+
+## v28: the game's own animations, a hook that curves in the air, and reachable points only
+- The generated hook animation of v27 (`hook_anim.cpp`) is gone: motions 95 (throw) and 94 (pull) play as the game made them.
+  `player.m` is not rewritten or redirected any more. If `<user folder>/generated/hook_anim_player.m` exists from v27 it is
+  never used and can be deleted. `tools/make_hook_motion.py` stays only as an authoring reference.
+- Timing follows those animations. The runtime reads the length of each motion from the header of the disc's own
+  `DATA/MOTION/player.m` (`runtime/kernel/motion_info.cpp`, read-only, once; the log says `[motion-info] ...`). On the
+  ground the pull starts when the throw is about 75% played (0.18-0.60 s); the pull animation starts together with the
+  pull; the arrival is held until the pull animation has played out (0.15-0.50 s). `hook_throw_sec`, `hook_air_throw_sec`
+  and `hook_arrive_sec` override this (seconds; -1 = from the animations). Each pull logs the lengths it used.
+- In the air (`hook_air_momentum = true`) the pull does not stop the player: the throw plays while the player keeps flying
+  with the speed it had, then the velocity follows the direction to the point (`hook_air_turn`, default 10), so the path is a
+  curve out of the current speed. Speed never goes above `hook_pull_speed`.
+- Wall check: the log of v25 showed that the game adds about 25-45 units of its own drift to the position every frame (mostly
+  downward), which v25's check took for walls (14 of 27 pulls "blocked" in open air). The plugin now measures that drift
+  while it holds still or coasts, and only a push beyond drift + 80 units for 3 frames in a row ends the pull. The end line
+  of each pull shows the drift and the largest residual.
+- Reachable points (`hook_path_check = true`): when the point search finds a hookable point, a second verdict of the game
+  is run from the character's chest toward it. If its path is blocked the point is skipped and the search goes on (down the
+  column, then the other columns, then a second pass with the columns in between). If every point found is blocked, the best
+  one is still offered, as before. The log has `[hook] point search, last N probes: ...` every 400 probes: the number of
+  probes that found a point, how many only had a blocked path, and how many candidates were skipped. If "skipped" stays 0
+  the second ray starts where the first one does and the check changes nothing.

@@ -13,6 +13,7 @@
 #include <atomic>
 #include <chrono>
 #include <cmath>
+#include <cstddef>
 #include <cstdarg>
 #include <cctype>
 #include <cstdio>
@@ -96,6 +97,12 @@ struct Config {
     float hookRise = 45.0f;         // ... and this far above it
     bool hookBlockCheck = true;     // end the pull when the game pushes the player off the path (a wall)
     bool hookKeepMirror = false;    // experimental: during the fly phase do not write the position mirror (+0xD80)
+    float hookThrowSec = -1.0f;     // ground: seconds of throw animation before the pull starts (-1 = from the animation's length)
+    float hookAirThrowSec = -1.0f;  // air: the same, the player keeps flying meanwhile (-1 = from the animation's length)
+    float hookArriveSec = -1.0f;    // seconds the arrival is held at the end (-1 = what is left of the pull animation)
+    bool hookAirMomentum = true;    // air: the pull starts from the current speed and curves toward the point
+    float hookAirTurn = 10.0f;      // air: how fast the velocity follows the point (1/s; higher = sharper turn)
+    bool hookPathCheck = true;      // the runtime only offers hook points whose path from the player is clear
     bool hookInAir = false;       // experimental: lets the hook be aimed while jumping or falling
     bool hookAssist = true;      // the game looks for a wall/ledge in a fan of directions (no need to look up) + on-screen marker
     bool hideAimView = true;     // during the one-button hook the camera stays in third person (no first-person flash)
@@ -228,6 +235,19 @@ hook_standoff = 20
 hook_rise = 45
 hook_block_check = true
 hook_keep_mirror = false
+; Timing that follows the game's own hook animations (their lengths are read from the disc): seconds of the throw animation
+; before the pull starts on the ground, the same in the air (the player keeps flying meanwhile), and how long the arrival is
+; held at the end. -1 = taken from the animations; a number in seconds overrides it.
+hook_throw_sec = -1
+hook_air_throw_sec = -1
+hook_arrive_sec = -1
+; In the air the pull does not stop you: it starts from your current speed and curves toward the point (hook_air_turn:
+; higher turns sharper). false = the old straight line from a standstill.
+hook_air_momentum = true
+hook_air_turn = 10
+; The hook only offers points whose path from the character is clear (a second ray from the chest), so the reticle does
+; not show a point behind a corner. If it never shows anything, set false.
+hook_path_check = true
 ; (hook_in_air = true: the old attempt to make the game's own aim work in the air; off.)
 hook_in_air = false
 ; Keep the third-person camera while the hook is being thrown (no flash of first person).
@@ -311,6 +331,12 @@ void load() {
         else if (key == "hook_rise") c.hookRise = parseFloat(value, c.hookRise);
         else if (key == "hook_block_check") c.hookBlockCheck = parseBool(value, c.hookBlockCheck);
         else if (key == "hook_keep_mirror") c.hookKeepMirror = parseBool(value, c.hookKeepMirror);
+        else if (key == "hook_throw_sec") c.hookThrowSec = std::min(parseFloat(value, c.hookThrowSec), 1.5f);
+        else if (key == "hook_air_throw_sec") c.hookAirThrowSec = std::min(parseFloat(value, c.hookAirThrowSec), 1.0f);
+        else if (key == "hook_arrive_sec") c.hookArriveSec = std::min(parseFloat(value, c.hookArriveSec), 1.5f);
+        else if (key == "hook_air_momentum") c.hookAirMomentum = parseBool(value, c.hookAirMomentum);
+        else if (key == "hook_air_turn") c.hookAirTurn = std::clamp(parseFloat(value, c.hookAirTurn), 2.0f, 40.0f);
+        else if (key == "hook_path_check") c.hookPathCheck = parseBool(value, c.hookPathCheck);
         else if (key == "hook_in_air") c.hookInAir = parseBool(value, c.hookInAir);
         else if (key == "hook_assist") c.hookAssist = parseBool(value, c.hookAssist);
         else if (key == "hide_aim_view") c.hideAimView = parseBool(value, c.hideAimView);
@@ -576,6 +602,7 @@ int64_t g_turnUntil = 0;
 uint32_t g_lockOffset = 0;
 
 void pullFrame();
+void trackPlayerMotion();
 
 void lockSwitchFrame() {
     const uint32_t pl = player();
@@ -686,6 +713,7 @@ void applyFrame() {
     const double dt = g_lastFrameMs ? std::min<double>(0.1, (now - g_lastFrameMs) / 1000.0) : 0.0;
     g_lastFrameMs = now;
     if (c.lockSwitch) lockSwitchFrame();
+    trackPlayerMotion();
     pullFrame();
 
     {   // enemy posture recovers when it is not pressed
@@ -901,30 +929,69 @@ enum PullPhase { PullWindup, PullFly, PullHang, PullLaunch };
 struct Pull {
     bool active = false;
     int phase = PullWindup;
+    bool air = false;               // started in the air with momentum: it keeps flying while the throw plays and then curves in
     float from[3] = {0, 0, 0}, to[3] = {0, 0, 0};
-    float dir[2] = {0, 1};  // ground-plane direction the character should face
-    double clock = 0.0;     // the pull's own clock (s): each frame adds the real time, capped, so a hitch slows it down
-    double phaseT0 = 0.0;   // clock at the start of the current phase
-    int64_t lastMs = 0;     // wall clock at the last frame, and at the start of the pull
+    float cur[3] = {0, 0, 0};       // air: the position the plugin integrates (it overwrites the game's position each frame)
+    float vel[3] = {0, 0, 0};       // air: velocity in units/s
+    float v0 = 0.0f;                // air: speed when the pull started
+    float dir[2] = {0, 1};          // ground-plane direction the character should face
+    double clock = 0.0;             // the pull's own clock (s): each frame adds the real time, capped, so a hitch slows it down
+    double phaseT0 = 0.0;           // clock at the start of the current phase
+    int64_t lastMs = 0;             // wall clock at the last frame, and at the start of the pull
     int64_t startMs = 0;
-    float dur = 0.3f;       // length of the fly / launch phase
+    float dur = 0.3f;               // length of the fly / launch phase (air: an estimate)
+    float throwSec = 0.3f;          // the throw animation plays this long before the pull starts
+    float arriveSec = 0.22f;        // the arrival is held this long at the end
     uint32_t gravityBits = 0;
     bool gravityOff = false;
     uint32_t prevMotion = 0xFFFFFFFF;
     uint32_t startState = 0;
     bool pullMotionPlayed = false;
-    float written[3] = {0, 0, 0};  // the position this plugin wrote last frame
+    float written[3] = {0, 0, 0};   // the position this plugin wrote last frame
     bool haveWritten = false;
-    int blockedFrames = 0;         // frames in a row the game moved the player away from what was written
-    float maxPush = 0.0f;          // the largest such push-back seen in this pull (logged at the end)
+    float drift[3] = {0, 0, 0};     // what the game itself adds to the position each frame (measured while holding still)
+    bool driftSeen = false;
+    int driftFrames = 0;
+    int blockedFrames = 0;          // frames in a row the game moved the player off the path by more than the drift
+    float maxResidual = 0.0f;       // the largest such move seen in this pull (logged at the end)
     float cruise = 0.0f;
 } g_pull;
 constexpr uint32_t kGravityAddr = 0x8200E600;
-constexpr float kWindupSec = 0.16f;
-constexpr float kHangSec = 0.22f;
 constexpr double kMaxFrameSec = 0.05;     // a frame longer than this (a hitch) advances the pull by this much only
-constexpr float kBlockPush = 70.0f;       // units: log v25 showed false "blocked" at 27-47 (about one frame of travel); real walls push far more
+constexpr float kBlockPush = 80.0f;       // units over the measured drift: the game moved the player off the path
 constexpr int kBlockFrames = 3;
+
+// Where the player was and how fast it was moving, tracked every frame outside a pull (the air pull starts from this).
+float g_trackPos[3] = {0, 0, 0}, g_trackVel[3] = {0, 0, 0};
+int64_t g_trackMs = 0;
+void trackPlayerMotion() {
+    const uint32_t pl = player();
+    if (!pl || g_pull.active) { g_trackMs = 0; return; }
+    const int64_t now = nowMs();
+    const float pos[3] = {loadFloat(pl + 0x70), loadFloat(pl + 0x74), loadFloat(pl + 0x78)};
+    if (g_trackMs && now > g_trackMs) {
+        const double dt = (now - g_trackMs) / 1000.0;
+        float v[3];
+        double sp2 = 0.0;
+        for (int i = 0; i < 3; ++i) { v[i] = float((pos[i] - g_trackPos[i]) / dt); sp2 += double(v[i]) * v[i]; }
+        const bool sane = dt < 0.1 && sp2 < 6000.0 * 6000.0;  // a teleport or a long stall is not a speed
+        for (int i = 0; i < 3; ++i) g_trackVel[i] = sane ? g_trackVel[i] * 0.5f + v[i] * 0.5f : 0.0f;
+    }
+    for (int i = 0; i < 3; ++i) g_trackPos[i] = pos[i];
+    g_trackMs = now;
+}
+
+// Length in seconds of the game's animation behind a logical motion id (through the player's motion table, as the
+// [motion-map] lines of the log do; the length itself is read from the disc by the runtime). 0 = unknown.
+float animSeconds(int logicalId) {
+    if (logicalId < 0 || !g_api->motionSeconds || g_api->size < offsetof(TzPluginApi, motionSeconds) + sizeof(void*)) return 0.0f;
+    const uint32_t pl = player();
+    if (!pl) return 0.0f;
+    const uint32_t set = load32(pl + 0xE1C) & 0xFFFF, table = load32(pl + 0x1240);
+    if (!table) return 0.0f;
+    const uint32_t e = load32(table + (uint32_t(logicalId) * 2 + set) * 4);
+    return g_api->motionSeconds(int(e >> 16));
+}
 
 // Speed profile of the fly phase as a share of the cruise speed along u = 0..1: it starts at 40%, reaches the cruise
 // speed after 15% of the time and slows back to 40% over the last 20%. It never goes above the cruise speed, whatever
@@ -948,8 +1015,8 @@ void endPull(const char* why = "done") {
     if (g_pull.active && pl) {
         const float x = loadFloat(pl + 0x70), y = loadFloat(pl + 0x74), z = loadFloat(pl + 0x78);
         const float ex = g_pull.to[0] - x, ey = g_pull.to[1] - y, ez = g_pull.to[2] - z;
-        logf("[hook-own] end (%s): player at (%.0f, %.0f, %.0f), %.0f from the end point, largest push-back %.0f", why, x, y, z,
-             std::sqrt(ex * ex + ey * ey + ez * ez), g_pull.maxPush);
+        logf("[hook-own] end (%s): player at (%.0f, %.0f, %.0f), %.0f from the end point, game drift (%.0f, %.0f, %.0f)/frame, largest residual %.0f",
+             why, x, y, z, std::sqrt(ex * ex + ey * ey + ez * ez), g_pull.drift[0], g_pull.drift[1], g_pull.drift[2], g_pull.maxResidual);
     }
     if (g_api->playMotion && g_pull.active && pl && g_pull.prevMotion < 1000 && config().hookMotionThrow >= 0) {
         const uint32_t st = load32(pl + 0x1220);
@@ -986,7 +1053,10 @@ void startPull() {
     g_pull.phaseT0 = 0.0;
     g_pull.haveWritten = false;
     g_pull.blockedFrames = 0;
-    g_pull.maxPush = 0.0f;
+    g_pull.maxResidual = 0.0f;
+    g_pull.driftFrames = 0;
+    g_pull.driftSeen = false;
+    for (int i = 0; i < 3; ++i) g_pull.drift[i] = 0.0f;
     g_pull.active = true;
     g_pullActive.store(true);
     g_pull.pullMotionPlayed = false;
@@ -1004,13 +1074,34 @@ void startPull() {
     }
     g_pull.prevMotion = load32(pl + 0xE34);
     const bool air = g_pull.startState == 11 || g_pull.startState == 12 || g_pull.startState == 15;
+    g_pull.air = air && c.hookAirMomentum;
+    if (g_pull.air) {   // in the air the pull starts from the speed the player already has
+        float sp = 0.0f;
+        for (int i = 0; i < 3; ++i) { g_pull.vel[i] = g_trackVel[i]; g_pull.cur[i] = g_pull.from[i]; sp += g_trackVel[i] * g_trackVel[i]; }
+        sp = std::sqrt(sp);
+        if (sp > 2500.0f) for (float& v : g_pull.vel) v *= 2500.0f / sp;
+        g_pull.vel[1] *= 0.5f;  // a fall is not carried into the pull
+        g_pull.v0 = std::sqrt(g_pull.vel[0] * g_pull.vel[0] + g_pull.vel[1] * g_pull.vel[1] + g_pull.vel[2] * g_pull.vel[2]);
+    }
     if (!air && g_api->setState) g_api->setState(15);  // from the ground: the falling state, so the ground does not hold the player
     if (g_api->playMotion && config().hookMotionThrow >= 0) g_api->playMotion(config().hookMotionThrow);
     g_pull.gravityBits = load32(kGravityAddr);
     store32(kGravityAddr, 0);
     g_pull.gravityOff = true;
-    logf("[hook-own] %s pull from (%.0f, %.0f, %.0f) to (%.0f, %.0f, %.0f) in %.2f s (%.0f units, cruise %.0f/s)", air ? "air" : "ground", px, py,
-         pz, g_pull.to[0], g_pull.to[1], g_pull.to[2], g_pull.dur, dist, g_pull.cruise);
+    // Timing from the game's own animations: the pull starts when the throw is nearly done, and the arrival is held until the
+    // pull animation has played out. Without the lengths (or with the config set) the fixed values are used.
+    const float throwLen = animSeconds(c.hookMotionThrow), pullLen = animSeconds(c.hookMotionPull);
+    if (g_pull.air) g_pull.dur = std::clamp(dist / (g_pull.cruise * 0.9f), 0.15f, 1.6f);  // an estimate: the path is a curve
+    g_pull.throwSec = (g_pull.air ? c.hookAirThrowSec : c.hookThrowSec) >= 0.0f
+                          ? (g_pull.air ? c.hookAirThrowSec : c.hookThrowSec)
+                          : throwLen > 0.0f ? (g_pull.air ? std::clamp(throwLen * 0.35f, 0.10f, 0.25f) : std::clamp(throwLen * 0.75f, 0.18f, 0.60f))
+                                            : (g_pull.air ? 0.12f : 0.30f);
+    g_pull.arriveSec = c.hookArriveSec >= 0.0f ? c.hookArriveSec
+                       : pullLen > 0.0f        ? std::clamp(pullLen - g_pull.dur, 0.15f, 0.50f)
+                                               : 0.22f;
+    logf("[hook-own] %s pull from (%.0f, %.0f, %.0f) to (%.0f, %.0f, %.0f) in about %.2f s (%.0f units, cruise %.0f/s%s, start speed %.0f); animations: throw %.2f s, pull %.2f s -> throw phase %.2f s, hold %.2f s",
+         air ? "air" : "ground", px, py, pz, g_pull.to[0], g_pull.to[1], g_pull.to[2], g_pull.dur, dist, g_pull.cruise,
+         g_pull.air ? ", momentum" : "", g_pull.air ? g_pull.v0 : 0.0f, throwLen, pullLen, g_pull.throwSec, g_pull.arriveSec);
 }
 
 // Left-stick direction (camera relative) that makes the character face the ground-plane direction (dx, dz).
@@ -1028,31 +1119,79 @@ void pullFrame() {
     const uint32_t pl = player();
     const int64_t now = nowMs();
     const Config& c = config();
-    g_pull.clock += std::min(kMaxFrameSec, std::max(0.0, (now - g_pull.lastMs) / 1000.0));
+    const double dt = std::min(kMaxFrameSec, std::max(0.0, (now - g_pull.lastMs) / 1000.0));
+    g_pull.clock += dt;
     g_pull.lastMs = now;
     const double t = g_pull.clock - g_pull.phaseT0;
     const uint32_t st = pl ? load32(pl + 0x1220) : 0;
     if (!pl || st == 36 || !(loadFloat(pl + 0x118C) > 0.0f)) { endPull("state"); return; }
     if (t > 2.0 || now - g_pull.startMs > 4000) { endPull("timeout"); return; }
-    // The game pushed the player away from where we put it last frame: a wall (the game's own collision resolved it).
-    if (g_pull.haveWritten && (g_pull.phase == PullFly || g_pull.phase == PullLaunch)) {
-        const float ex = loadFloat(pl + 0x70) - g_pull.written[0], ey = loadFloat(pl + 0x74) - g_pull.written[1],
-                    ez = loadFloat(pl + 0x78) - g_pull.written[2];
-        const float push = std::sqrt(ex * ex + ey * ey + ez * ez);
-        g_pull.maxPush = std::max(g_pull.maxPush, push);
-        g_pull.blockedFrames = push > kBlockPush ? g_pull.blockedFrames + 1 : 0;
-        if (c.hookBlockCheck && g_pull.blockedFrames >= kBlockFrames) { endPull("blocked"); return; }
+
+    // What the game did to the position since our last write. Holding still or coasting, that is its own drift (the log
+    // showed 25-45 units per frame, mostly downward). While flying, only what is more than that drift counts as a wall
+    // pushing back, and it takes several frames in a row (a single big jump is the game snapping to a ledge).
+    const bool moving = g_pull.phase == PullFly || g_pull.phase == PullLaunch;
+    if (g_pull.haveWritten) {
+        float d[3];
+        for (int i = 0; i < 3; ++i) d[i] = loadFloat(pl + 0x70 + 4 * i) - g_pull.written[i];
+        if (!moving) {
+            if (++g_pull.driftFrames > 2) {
+                for (int i = 0; i < 3; ++i) g_pull.drift[i] = g_pull.driftSeen ? g_pull.drift[i] * 0.7f + d[i] * 0.3f : d[i];
+                g_pull.driftSeen = true;
+            }
+        } else {
+            float r = 0.0f, dm = 0.0f;
+            for (int i = 0; i < 3; ++i) { r += (d[i] - g_pull.drift[i]) * (d[i] - g_pull.drift[i]); dm += g_pull.drift[i] * g_pull.drift[i]; }
+            r = std::sqrt(r);
+            g_pull.maxResidual = std::max(g_pull.maxResidual, r);
+            g_pull.blockedFrames = r > kBlockPush + 2.0f * std::sqrt(dm) ? g_pull.blockedFrames + 1 : 0;
+            if (c.hookBlockCheck && g_pull.blockedFrames >= kBlockFrames) { endPull("blocked"); return; }
+        }
     }
+
     float pos[3];
     bool mirror = true;
-    if (g_pull.phase == PullWindup) {  // hold still, face the point, throw
-        for (int i = 0; i < 3; ++i) pos[i] = g_pull.from[i];
-        if (t >= kWindupSec) { g_pull.phase = PullFly; g_pull.phaseT0 = g_pull.clock; }
-    } else if (g_pull.phase == PullFly) {
-        if (!g_pull.pullMotionPlayed && t >= g_pull.dur * 0.2 && g_api->playMotion && c.hookMotionPull >= 0) {
-            g_pull.pullMotionPlayed = true;
-            g_api->playMotion(c.hookMotionPull);
+    const float dtf = float(dt);
+    if (g_pull.phase == PullWindup) {  // the throw animation plays
+        if (g_pull.air) {              // ... while the player keeps flying with the speed it had
+            const float damp = std::exp(-2.0f * dtf);
+            for (int i = 0; i < 3; ++i) { g_pull.cur[i] += g_pull.vel[i] * dtf; g_pull.vel[i] *= damp; pos[i] = g_pull.cur[i]; }
+        } else {
+            for (int i = 0; i < 3; ++i) pos[i] = g_pull.from[i];
         }
+        if (t >= g_pull.throwSec) {
+            g_pull.phase = PullFly;
+            g_pull.phaseT0 = g_pull.clock;
+            if (!g_pull.pullMotionPlayed && g_api->playMotion && c.hookMotionPull >= 0) {  // the pull animation starts with the pull
+                g_pull.pullMotionPlayed = true;
+                g_api->playMotion(c.hookMotionPull);
+            }
+        }
+    } else if (g_pull.phase == PullFly && g_pull.air) {
+        // Steering: the velocity follows the direction to the point, so the path is a curve out of the speed the player had.
+        const float to[3] = {g_pull.to[0] - g_pull.cur[0], g_pull.to[1] - g_pull.cur[1], g_pull.to[2] - g_pull.cur[2]};
+        const float dist = std::sqrt(to[0] * to[0] + to[1] * to[1] + to[2] * to[2]);
+        const float ramp = std::min(1.0f, float(t) / 0.20f);
+        float wanted = g_pull.v0 + (g_pull.cruise - g_pull.v0) * (ramp * ramp * (3.0f - 2.0f * ramp));  // from the speed it had
+        const float slowRadius = 260.0f;
+        if (dist < slowRadius) wanted *= std::max(0.45f, dist / slowRadius);                              // slows near the point
+        const float inv = dist > 1.0f ? 1.0f / dist : 0.0f;
+        const float follow = 1.0f - std::exp(-c.hookAirTurn * dtf);
+        for (int i = 0; i < 3; ++i) g_pull.vel[i] += (to[i] * inv * wanted - g_pull.vel[i]) * follow;
+        float sp = std::sqrt(g_pull.vel[0] * g_pull.vel[0] + g_pull.vel[1] * g_pull.vel[1] + g_pull.vel[2] * g_pull.vel[2]);
+        if (sp > g_pull.cruise * 1.1f) { for (float& v : g_pull.vel) v *= g_pull.cruise * 1.1f / sp; sp = g_pull.cruise * 1.1f; }
+        for (int i = 0; i < 3; ++i) g_pull.cur[i] += g_pull.vel[i] * dtf;
+        const float hs = std::sqrt(g_pull.vel[0] * g_pull.vel[0] + g_pull.vel[2] * g_pull.vel[2]);
+        if (hs > 100.0f) { g_pull.dir[0] = g_pull.vel[0] / hs; g_pull.dir[1] = g_pull.vel[2] / hs; }  // face where it is going
+        const float along = g_pull.vel[0] * to[0] + g_pull.vel[1] * to[1] + g_pull.vel[2] * to[2];
+        if (dist <= std::max(30.0f, sp * dtf * 1.5f) || (t > 0.15 && along <= 0.0f)) {  // arrived, or flew past
+            for (int i = 0; i < 3; ++i) { g_pull.cur[i] = g_pull.to[i]; g_pull.from[i] = g_pull.to[i]; }
+            g_pull.phase = PullHang;
+            g_pull.phaseT0 = g_pull.clock;
+        }
+        for (int i = 0; i < 3; ++i) pos[i] = g_pull.cur[i];
+        if (c.hookKeepMirror) mirror = false;
+    } else if (g_pull.phase == PullFly) {
         const float u = std::min(1.0f, float(t / g_pull.dur));
         const float k = pullDistanceAt(u) / pullDistanceAt(1.0f);
         for (int i = 0; i < 3; ++i) pos[i] = g_pull.from[i] + (g_pull.to[i] - g_pull.from[i]) * k;
@@ -1080,7 +1219,7 @@ void pullFrame() {
             g_pull.phase = PullLaunch;
             g_pull.phaseT0 = g_pull.clock;
             logf("[hook-own] fling toward (%.2f, %.2f)", dx, dz);
-        } else if (t >= kHangSec) { endPull("arrived"); return; }
+        } else if (t >= g_pull.arriveSec) { endPull("arrived"); return; }
     } else {  // PullLaunch: an arc away from the point, gravity still held off
         const float u = std::min(1.0f, float(t / g_pull.dur));
         for (int i = 0; i < 3; ++i) pos[i] = g_pull.from[i] + (g_pull.to[i] - g_pull.from[i]) * u;
@@ -1249,7 +1388,7 @@ int rightSign() {
     if (g_mapScore < -200.0) return -1;
     return 0;
 }
-int hookAssist() { return config().enabled && config().hookAssist ? 1 : 0; }
+int hookAssist() { return config().enabled && config().hookAssist ? (1 | (config().hookPathCheck ? 2 : 0)) : 0; }  // bit 1: path check
 
 void filterPad(TzPad* pad) {
     const Config& c = config();

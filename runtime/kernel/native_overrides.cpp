@@ -309,30 +309,107 @@ bool hookFan(PPCContext& ctx, uint8_t* base, uint32_t player, PPCFunc* verdict, 
     const float lowPitch = std::max(pitch0 - 24.0f * kDeg * 0.9f, 15.2f * kDeg);
     const float highPitch = std::min(pitch0 + 24.0f * kDeg * 0.9f, 75.0f * kDeg);
     if (highPitch < lowPitch) return false;
-    const float yawSteps[] = {0, 6, -6, 12, -12, 18, -18, 24, -24, 30, -30, 36, -36};
-    bool found = false;
-    float bestYaw = 0, bestPitch = 0;
-    for (float stepDeg : yawSteps) {
-        const float yawOff = stepDeg * kDeg;
-        if (std::fabs(yawOff) > halfYaw) continue;
-        const float yaw = yaw0 + yawOff;
-        for (float pitch = highPitch; pitch >= lowPitch; pitch -= 2.0f * kDeg) {
-            const float cp = std::cos(pitch);
-            const float dir[3] = {cp * std::sin(yaw), std::sin(pitch), cp * std::cos(yaw)};
-            const float t[3] = {eye[0] + dir[0] * length, eye[1] + dir[1] * length, eye[2] + dir[2] * length};
-            storeVec3(targetAddr, t);
-            PPCContext trial = ctx;
-            trial.r3.u64 = player;
-            verdict(trial, base);
-            if (int32_t(trial.r3.u32) > 0) {
-                found = true;
-                bestYaw = yaw;
-                bestPitch = pitch;
-                ctx = trial;  // the scan goes down from the top, so this is the highest hookable point of the column
-                break;
+    // Is the way from the character's chest to the point clear? A second verdict from the chest toward the point: if the
+    // game's ray then starts at the character and not at the camera, a corner between the two shows up as a different hit
+    // (or none). 1 = clear, 0 = blocked, -1 = cannot tell (the game's test refuses a ray under 14.5 degrees up). If the
+    // ray does not start where assumed the answer is always "clear" and nothing changes. The point the verdict stores
+    // in the player is put back afterwards.
+    auto pathClear = [&](const float* cand) -> int {
+        const float chest[3] = {loadFloat(player + 0x70), loadFloat(player + 0x74) + 120.0f, loadFloat(player + 0x78)};
+        float d[3] = {cand[0] - chest[0], cand[1] - chest[1], cand[2] - chest[2]};
+        const float dl = std::sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
+        const float dh = std::sqrt(d[0] * d[0] + d[2] * d[2]);
+        if (dl < 150.0f || std::atan2(d[1], dh) < 16.0f * kDeg) return -1;
+        for (float& v : d) v /= dl;
+        const float start[3] = {chest[0] + d[0] * 45.0f, chest[1] + d[1] * 45.0f, chest[2] + d[2] * 45.0f};  // outside the body
+        const float end[3] = {start[0] + d[0] * length, start[1] + d[1] * length, start[2] + d[2] * length};
+        uint32_t saved[8];
+        for (int i = 0; i < 4; ++i) { saved[i] = load32(player + 4416 + 4 * i); saved[4 + i] = load32(player + 5200 + 4 * i); }
+        storeVec3(eyeAddr, start);
+        storeVec3(targetAddr, end);
+        PPCContext path = ctx;
+        path.r3.u64 = player;
+        verdict(path, base);
+        const bool ok = int32_t(path.r3.u32) > 0;
+        const float hit[3] = {loadFloat(player + 4416), loadFloat(player + 4420), loadFloat(player + 4424)};
+        for (int i = 0; i < 4; ++i) { store32(player + 4416 + 4 * i, saved[i]); store32(player + 5200 + 4 * i, saved[4 + i]); }
+        storeVec3(eyeAddr, eye);
+        if (!ok) return 0;
+        const float ex = hit[0] - cand[0], ey = hit[1] - cand[1], ez = hit[2] - cand[2];
+        return std::sqrt(ex * ex + ey * ey + ez * ez) < 90.0f ? 1 : 0;
+    };
+    // Two passes: the usual columns first and, only if nothing usable was found, the columns in between (half a step
+    // lower). A point whose path is blocked is skipped (a lower point of the column or another column may be reachable);
+    // if every point found has a blocked path, the best of those is still offered, as before.
+    static const float yawStepsA[] = {0, 6, -6, 12, -12, 18, -18, 24, -24, 30, -30, 36, -36};
+    static const float yawStepsB[] = {3, -3, 9, -9, 15, -15, 21, -21, 27, -27, 33, -33};
+    const bool pathCheck = plugins::hookPathCheck();
+    bool found = false, haveFallback = false, usedFallback = false;
+    float bestYaw = 0, bestPitch = 0, fallbackYaw = 0, fallbackPitch = 0;
+    int checks = 0, skipped = 0;
+    for (int pass = 0; pass < 2 && !found; ++pass) {
+        const float* steps = pass == 0 ? yawStepsA : yawStepsB;
+        const int count = pass == 0 ? 13 : 12;
+        const float shift = pass == 0 ? 0.0f : kDeg;
+        for (int s = 0; s < count && !found; ++s) {
+            const float yawOff = steps[s] * kDeg;
+            if (std::fabs(yawOff) > halfYaw) continue;
+            const float yaw = yaw0 + yawOff;
+            for (float pitch = highPitch - shift; pitch >= lowPitch; pitch -= 2.0f * kDeg) {
+                const float cp = std::cos(pitch);
+                const float dir[3] = {cp * std::sin(yaw), std::sin(pitch), cp * std::cos(yaw)};
+                const float t[3] = {eye[0] + dir[0] * length, eye[1] + dir[1] * length, eye[2] + dir[2] * length};
+                storeVec3(targetAddr, t);
+                PPCContext trial = ctx;
+                trial.r3.u64 = player;
+                verdict(trial, base);
+                if (int32_t(trial.r3.u32) > 0) {
+                    int path = 1;
+                    if (pathCheck && checks < 16) {
+                        ++checks;
+                        const float cand[3] = {loadFloat(player + 4416), loadFloat(player + 4420), loadFloat(player + 4424)};
+                        path = pathClear(cand);
+                    }
+                    if (path == 0) {
+                        ++skipped;
+                        if (!haveFallback) { haveFallback = true; fallbackYaw = yaw; fallbackPitch = pitch; }
+                        continue;  // keep going down the column
+                    }
+                    found = true;
+                    bestYaw = yaw;
+                    bestPitch = pitch;
+                    ctx = trial;  // the scan goes down from the top, so this is the highest reachable point of the column
+                    break;
+                }
             }
         }
-        if (found) break;
+    }
+    if (!found && haveFallback) {  // nothing reachable: offer the best point with a blocked path rather than none
+        const float cp = std::cos(fallbackPitch);
+        const float dir[3] = {cp * std::sin(fallbackYaw), std::sin(fallbackPitch), cp * std::cos(fallbackYaw)};
+        const float t[3] = {eye[0] + dir[0] * length, eye[1] + dir[1] * length, eye[2] + dir[2] * length};
+        storeVec3(targetAddr, t);
+        PPCContext trial = ctx;
+        trial.r3.u64 = player;
+        verdict(trial, base);
+        if (int32_t(trial.r3.u32) > 0) {
+            found = usedFallback = true;
+            bestYaw = fallbackYaw;
+            bestPitch = fallbackPitch;
+            ctx = trial;
+        }
+    }
+    if (pathCheck && !remember) {  // a line in the log now and then, to see whether the path test is doing anything
+        static int probes = 0, withPoint = 0, fallbacks = 0, skippedPoints = 0;
+        ++probes;
+        if (found) ++withPoint;
+        if (usedFallback) ++fallbacks;
+        skippedPoints += skipped;
+        if (probes >= 400) {
+            logf("[hook] point search, last %d probes: %d with a point, %d only with a blocked path, %d candidate points skipped for a blocked path",
+                 probes, withPoint, fallbacks, skippedPoints);
+            probes = withPoint = fallbacks = skippedPoints = 0;
+        }
     }
     if (found && remember) {
         const float cp = std::cos(bestPitch);

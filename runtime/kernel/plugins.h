@@ -17,6 +17,9 @@ double grappleRayLength(double original);
 void adjustCamera(float* eye, float* target);
 void filterPad(TzPad& pad);
 bool hookAssist();
+// The plugin asked the hook point search to check that the way from the character to the point is clear (hookAssist bit 1).
+bool hookPathCheck();
+float motionSeconds(int motion);
 int rightSign();
 int hookPhase();
 int postureHud(float* player, float* enemy);
