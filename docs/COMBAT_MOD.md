@@ -275,3 +275,18 @@ animations), which is why the log is needed.
   pulse and an expanding ring when it is close, a fade in (0.07 s) and a fade out (0.17 s) instead of switching on and off, and a 0.25 s
   hold so a probe that misses for a moment does not blink it. A point farther than the reach is not found by the game's test, so the marker
   is gone there and comes back with the same fade when the player is close enough again.
+
+## v36: facing by yaw, learned from walking; and a look for the throw state's clock
+- The v34 log showed why nothing turned: the "orientation rows" at +0x40..+0x68 are zero (right, forward) or change like a velocity (the
+  "up" row), they are not an orientation. The game keeps the yaw as an angle (+0xDA4 current, +0x10DC previous, +0xDA0 while turning) and
+  rebuilds the orientation from it. The convention is unknown, so the plugin learns it while the player walks on the ground: it tries
+  the two distinct ways to turn the heading (x, z) into an angle (it grows or shrinks with atan2(x, z); the other axis choices differ only by
+  a constant), for both yaw fields, and keeps the one for which (yaw - angle) stays constant
+  (at least 40 samples, at least 3 of 8 heading sectors, consistency 0.85 and 0.08 above the next form). The log says
+  `[face] yaw convention learned from walking: ...` when it is done, and until then `[face] the yaw convention is not learned yet`
+  when a hook asks for a turn. The hook then writes the yaw (current and previous) at 40 rad/s toward the direction of the pull. If the
+  game turns it back, `[face] the game changed the yaw after it was written` says so.
+- Throw state: the skip of +0x10E8 is logged but the zip still starts at 1.9-2.3 s in every ground hook of the v34 log, so the clock the
+  state waits on is another field (or +0x10E8 is zeroed before the comparison). During the first three hooks the log now has
+  `[hook-native] throw state discovery ...`: the value of +0x10E8 and of the step counter, and the floats of the player block
+  (+0x1080..+0x117F) that grew by about the elapsed time in 0.24 s: the candidates for the real clock.

@@ -649,6 +649,7 @@ uint32_t g_lockOffset = 0;
 
 void pullFrame();
 void trackPlayerMotion();
+void sampleYaw(uint32_t pl, float vx, float vy, float vz);
 
 void lockSwitchFrame() {
     const uint32_t pl = player();
@@ -1038,6 +1039,7 @@ void trackPlayerMotion() {
     }
     for (int i = 0; i < 3; ++i) g_trackPos[i] = pos[i];
     g_trackMs = now;
+    sampleYaw(pl, g_trackVel[0], g_trackVel[1], g_trackVel[2]);
 }
 
 // Length in seconds of the game's animation behind a logical motion id (through the player's motion table, as the
@@ -1083,72 +1085,104 @@ void holdMotion(int logical) {
 // Turns the character toward the ground-plane direction (dx, dz) by writing the rows of its orientation matrix, but only
 // where they look like one (unit length, level): rows at +0x40 right, +0x50 up, +0x60 forward, mirrored at +0xD50...; the
 // first valid use is logged. The left stick is driven toward the same direction as well (faceStick).
-// Length of an orientation row (0 when it is not a finite number).
-float rowLen(uint32_t at) {
-    const float x = loadFloat(at), y = loadFloat(at + 4), z = loadFloat(at + 8);
-    const float n = std::sqrt(x * x + y * y + z * z);
-    return std::isfinite(n) ? n : 0.0f;
+// Facing. The v34 log showed that the "orientation rows" at +0x40..+0x68 are not an orientation at all (right and forward are zero, the
+// "up" row changes like a velocity), so nothing was ever written. The game keeps the yaw as an angle: +0xDA4 (current), +0xDA0 (while
+// turning, 0 otherwise) and +0x10DC (previous), and rebuilds the orientation from it. The convention (which axis the angle counts from,
+// its direction and an offset) is not known, so it is learned from the player walking: while it moves on the ground its heading is its
+// facing, and the form and the offset that keep (yaw - angle) constant are the answer. Only two forms are distinct: the angle grows with
+// atan2(x, z) (form 0) or shrinks with it (form 1); the other axis choices only differ by a constant, which the offset takes up.
+constexpr float kPi = 3.14159265f;
+constexpr uint32_t kYawOffsets[2] = {0xDA4, 0x10DC};
+float wrapAngle(float a) {
+    while (a > kPi) a -= 2.0f * kPi;
+    while (a < -kPi) a += 2.0f * kPi;
+    return a;
 }
-bool rowOk(uint32_t at, bool level) {
-    const float n = rowLen(at);
-    return n > 0.9f && n < 1.1f && (!level || std::fabs(loadFloat(at + 4)) < 0.35f * n);
+float yawForm(int form, float x, float z) { return form == 0 ? std::atan2(x, z) : std::atan2(-x, z); }
+struct YawCal {
+    double c[2][2] = {}, s[2][2] = {};
+    int n = 0;
+    int bins[8] = {};
+    bool ready = false;
+    int field = 0, form = 0;
+    float offset = 0.0f;
+} g_yawCal;
+// One sample: the player's velocity (units/s) and its yaw fields. Called every frame outside a pull.
+void sampleYaw(uint32_t pl, float vx, float vy, float vz) {
+    if (g_yawCal.ready) return;
+    const float hs = std::sqrt(vx * vx + vz * vz);
+    if (hs < 300.0f || std::fabs(vy) > 150.0f) return;  // walking or running on the ground
+    float y[2];
+    for (int f = 0; f < 2; ++f) {
+        y[f] = loadFloat(pl + kYawOffsets[f]);
+        if (!std::isfinite(y[f]) || std::fabs(y[f]) > 7.0f) return;  // not an angle in radians
+    }
+    for (int f = 0; f < 2; ++f)
+        for (int k = 0; k < 2; ++k) {
+            const float d = wrapAngle(y[f] - yawForm(k, vx, vz));
+            g_yawCal.c[f][k] += std::cos(d);
+            g_yawCal.s[f][k] += std::sin(d);
+        }
+    ++g_yawCal.n;
+    g_yawCal.bins[int((std::atan2(vx, vz) + kPi) / (2.0f * kPi) * 8.0f) & 7]++;
+    if (g_yawCal.n < 40 || g_yawCal.n % 20 != 0) return;
+    int covered = 0;
+    for (int b : g_yawCal.bins) covered += b >= 4 ? 1 : 0;
+    if (covered < 3) return;  // walked in too few directions to tell the two forms apart
+    double best = -1.0, second = -1.0;
+    int bf = 0, bk = 0;
+    for (int f = 0; f < 2; ++f)
+        for (int k = 0; k < 2; ++k) {
+            const double r = std::sqrt(g_yawCal.c[f][k] * g_yawCal.c[f][k] + g_yawCal.s[f][k] * g_yawCal.s[f][k]) / g_yawCal.n;
+            if (r > best) { second = best; best = r; bf = f; bk = k; }
+            else if (r > second) second = r;
+        }
+    if (best >= 0.85 && best - second >= 0.08) {
+        g_yawCal.ready = true;
+        g_yawCal.field = bf;
+        g_yawCal.form = bk;
+        g_yawCal.offset = float(std::atan2(g_yawCal.s[bf][bk], g_yawCal.c[bf][bk]));
+        logf("[face] yaw convention learned from walking: +0x%X = form %d of the heading + %.3f (%d samples, consistency %.2f, next best %.2f)",
+             unsigned(kYawOffsets[bf]), bk, g_yawCal.offset, g_yawCal.n, best, second);
+    }
 }
-// Turns the character toward (dx, dz) at 24 rad/s by writing its orientation rows (right +0x40, up +0x50, forward +0x60 and the
-// copies at +0xD50/+0xD70). v33's log never printed the [face] line: the strict check (unit length rows, a level forward row)
-// failed on every pull, so the character never turned. Now any row of a plausible length is accepted (its scale is kept), and
-// when the check still fails, or when the game rewrites what was written, the log says what the rows were.
+// Turns the character toward (dx, dz) at 40 rad/s by writing the yaw (current and previous, so the game does not turn it back
+// by interpolating). Waits for the convention to be learned (a few seconds of walking in different directions).
 void faceDirection(float dx, float dz, float dt) {
     if (!config().hookFace) return;
     const uint32_t pl = player();
     if (!pl) return;
-    static float lastWrite[2] = {0, 0};
-    static bool haveWrite = false;
-    static int rewrites = 0;
-    static int64_t lastFailMs = -100000;
-    const float l40 = rowLen(pl + 0x40), l50 = rowLen(pl + 0x50), l60 = rowLen(pl + 0x60);
-    float fx = loadFloat(pl + 0x60), fz = loadFloat(pl + 0x68);
-    const float fn = std::sqrt(fx * fx + fz * fz);
-    const bool plausible = l40 > 0.5f && l40 < 2.0f && l50 > 0.5f && l50 < 2.0f && l60 > 0.5f && l60 < 2.0f && fn > 0.15f * l60;
-    if (!plausible) {
+    const float n = std::sqrt(dx * dx + dz * dz);
+    if (n < 0.1f) return;
+    static int64_t lastNoteMs = -100000;
+    if (!g_yawCal.ready) {
         const int64_t now = nowMs();
-        if (now - lastFailMs > 5000) {
-            lastFailMs = now;
-            logf("[face] cannot turn the character: rows right (%.2f, %.2f, %.2f) up (%.2f, %.2f, %.2f) forward (%.2f, %.2f, %.2f), yaw +0xDA0 = %.3f, +0x10DC = %.3f",
-                 loadFloat(pl + 0x40), loadFloat(pl + 0x44), loadFloat(pl + 0x48), loadFloat(pl + 0x50), loadFloat(pl + 0x54), loadFloat(pl + 0x58),
-                 loadFloat(pl + 0x60), loadFloat(pl + 0x64), loadFloat(pl + 0x68), loadFloat(pl + 0xDA0), loadFloat(pl + 0x10DC));
+        if (now - lastNoteMs > 5000) {
+            lastNoteMs = now;
+            logf("[face] the yaw convention is not learned yet (%d walking samples): walk around in a few directions first", g_yawCal.n);
         }
-        haveWrite = false;
         return;
     }
-    fx /= fn; fz /= fn;
-    if (haveWrite && rewrites < 3 && fx * lastWrite[0] + fz * lastWrite[1] < 0.9f) {  // the game turned it back
-        ++rewrites;
-        logf("[face] the game rewrote the orientation: wrote forward (%.2f, %.2f), found (%.2f, %.2f)", lastWrite[0], lastWrite[1], fx, fz);
+    static float lastWrite = 0.0f;
+    static bool haveWrite = false, logged = false;
+    static int changed = 0;
+    const float cur = loadFloat(pl + kYawOffsets[g_yawCal.field]);
+    if (!std::isfinite(cur)) return;
+    if (haveWrite && changed < 3 && std::fabs(wrapAngle(cur - lastWrite)) > 0.25f) {  // somebody else turned it between two writes
+        ++changed;
+        logf("[face] the game changed the yaw after it was written: wrote %.3f, found %.3f", lastWrite, cur);
     }
-    const float cur = std::atan2(fx, fz), want = std::atan2(dx, dz);
-    float d = want - cur;
-    while (d > 3.14159265f) d -= 6.2831853f;
-    while (d < -3.14159265f) d += 6.2831853f;
-    const float step = 24.0f * dt;  // radians per second: a quick turn, not a snap (180 degrees in about 0.13 s)
-    const float ang = cur + (std::fabs(d) <= step ? d : (d > 0 ? step : -step));
-    const float nx = std::sin(ang), nz = std::cos(ang);
-    // right = up x forward; keep the handedness the game's own rows have
-    float rx = nz, rz = -nx;
-    if (loadFloat(pl + 0x40) * rx + loadFloat(pl + 0x48) * rz < 0.0f) { rx = -rx; rz = -rz; }
-    static bool logged = false;
+    const float want = wrapAngle(yawForm(g_yawCal.form, dx / n, dz / n) + g_yawCal.offset);
+    const float d = wrapAngle(want - cur);
+    const float step = 40.0f * dt;
+    const float next = wrapAngle(cur + (std::fabs(d) <= step ? d : (d > 0.0f ? step : -step)));
     if (!logged) {
         logged = true;
-        logf("[face] orientation rows accepted: forward (%.2f, %.2f, %.2f) length %.2f, yaw +0xDA0 = %.3f (the forward row's angle is %.3f); writing them while the hook turns the character",
-             loadFloat(pl + 0x60), loadFloat(pl + 0x64), loadFloat(pl + 0x68), l60, loadFloat(pl + 0xDA0), cur);
+        logf("[face] turning the character: yaw %.3f -> %.3f (heading (%.2f, %.2f)), written to +0xDA4 and +0x10DC", cur, want, dx / n, dz / n);
     }
-    storeFloat(pl + 0x40, rx * l40); storeFloat(pl + 0x44, 0.0f); storeFloat(pl + 0x48, rz * l40);
-    storeFloat(pl + 0x60, nx * l60); storeFloat(pl + 0x64, 0.0f); storeFloat(pl + 0x68, nz * l60);
-    const float m50 = rowLen(pl + 0xD50), m70 = rowLen(pl + 0xD70);
-    if (m50 > 0.5f && m50 < 2.0f && m70 > 0.5f && m70 < 2.0f) {
-        storeFloat(pl + 0xD50, rx * m50); storeFloat(pl + 0xD54, 0.0f); storeFloat(pl + 0xD58, rz * m50);
-        storeFloat(pl + 0xD70, nx * m70); storeFloat(pl + 0xD74, 0.0f); storeFloat(pl + 0xD78, nz * m70);
-    }
-    lastWrite[0] = nx; lastWrite[1] = nz;
+    storeFloat(pl + 0xDA4, next);
+    storeFloat(pl + 0x10DC, next);
+    lastWrite = next;
     haveWrite = true;
 }
 
@@ -1307,6 +1341,48 @@ void nativeFrame(uint32_t pl, double dt) {
         logf("[hook-native] state %u at %.2f s, player at (%.0f, %.0f, %.0f)", st, g_pull.nativeT, loadFloat(pl + 0x70), loadFloat(pl + 0x74), loadFloat(pl + 0x78));
     }
     if (st == 34 || st == 35) g_pull.nativeSeen = true;
+    {   // physics study: what the game's own zip writes each frame (displacement +0xD60/+0xD64/+0xD68, position +0x70 and +0xD80)
+        static int logged = 0;
+        if (st == 35 && logged < 40) {
+            ++logged;
+            logf("[phys] zip frame %d: pos (%.1f, %.1f, %.1f) mirror (%.1f, %.1f, %.1f) displacement (%.2f, %.2f, %.2f) yaw %.3f/%.3f",
+                 logged, loadFloat(pl + 0x70), loadFloat(pl + 0x74), loadFloat(pl + 0x78), loadFloat(pl + 0xD80), loadFloat(pl + 0xD84),
+                 loadFloat(pl + 0xD88), loadFloat(pl + 0xD60), loadFloat(pl + 0xD64), loadFloat(pl + 0xD68), loadFloat(pl + 0xDA0), loadFloat(pl + 0xDA4));
+        }
+    }
+    {   // discovery: the skip below writes +0x10E8 but the zip still starts at about 2 s, so something else counts the throw state's time.
+        // The floats of the player's block are compared 0.24 s apart; the ones that grew by about the elapsed time (in ms or in s) are listed.
+        static float snapA[64];
+        static bool haveA = false, reported = false;
+        static double tA = 0.0;
+        static int reports = 0;
+        if (st != 34) { haveA = false; reported = false; }
+        else if (reports < 3) {
+            if (!haveA) {
+                for (int i = 0; i < 64; ++i) snapA[i] = loadFloat(pl + 0x1080 + 4 * i);
+                tA = g_pull.nativeT;
+                haveA = true;
+            } else if (!reported && g_pull.nativeT - tA >= 0.24) {
+                reported = true;
+                ++reports;
+                const double el = g_pull.nativeT - tA;
+                char list[512];
+                int len = 0;
+                list[0] = 0;
+                for (int i = 0; i < 64 && len < 440; ++i) {
+                    const uint32_t at = 0x1080 + 4 * i;
+                    if (at == 0x10E8) continue;
+                    const float b = loadFloat(pl + at);
+                    if (!std::isfinite(b) || !std::isfinite(snapA[i])) continue;
+                    const double dl = double(b) - snapA[i];
+                    if ((dl > el * 600.0 && dl < el * 1500.0) || (dl > el * 0.6 && dl < el * 1.5))
+                        len += std::snprintf(list + len, sizeof(list) - size_t(len), " +0x%X %.2f->%.2f", unsigned(at), snapA[i], b);
+                }
+                logf("[hook-native] throw state discovery after %.2f s: +0x10E8 = %.1f (was %.1f), step counter +0x1224 = %u; fields that grew by about the elapsed time:%s",
+                     el, loadFloat(pl + 0x10E8), snapA[(0x10E8 - 0x1080) / 4], load32(pl + 0x1224), len ? list : " none");
+            }
+        }
+    }
     // The game's throw state waits until a timer (float at +0x10E8, ms, zeroed by an earlier step of the state) passes 2000 before
     // the zip starts. Once the hook has had the time it needs, the timer is set past that.
     if (st == 34 && g_pull.nativeT >= g_pull.nativeWait && !(config().hookNativeWait > 1.99f)) {
