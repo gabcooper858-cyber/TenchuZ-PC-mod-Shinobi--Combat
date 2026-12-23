@@ -57,10 +57,15 @@ struct Config {
     float guardDamageToEnemies = 1.5f;  // posture pressure: blocked hits drain an enemy's gauge faster
     float guardDamageToPlayer = 1.0f;   // ... and yours
     // Deflect: guard pressed just before the hit
-    int deflectWindowMs = 280;          // 0 = off
+    int deflectWindowMs = 200;          // 0 = off
     float deflectPostureDamage = 28.0f;  // posture the nearest enemy gains when you deflect (of 100)
     float postureBreakDamage = 0.3f;     // when an enemy's posture fills: this share of its life is lost
-    float enemyPostureRegen = 12.0f;     // posture an enemy recovers per second after 2.5 s without being pressed
+    float enemyPostureRegen = 9.0f;      // posture an enemy recovers per second once the hold below has passed
+    int postureHoldMs = 3000;            // no recovery for this long after the last hit or block on the enemy
+    int postureHoldPerHit = 300;         // ... plus this per recent hit (pressure), up to postureHoldMaxExtra
+    int postureHoldMaxExtra = 2000;
+    float postureLowLifeRegen = 0.25f;   // recovery multiplier at no life left (rises to 1 at half life and above)
+    float postureRampMs = 1500.0f;       // after the hold the recovery grows from a quarter to full speed over this time
     int deflectChainMs = 700;           // after a deflect, further blocked hits this soon (combos, a second enemy) deflect too
     float wideGuard = 0.4f;             // while guarding, hits that get past the block do this much less damage
     bool lockSwitch = true;             // flick the right stick while locked on (RT) to change target
@@ -162,7 +167,7 @@ guard_damage_to_player = 1.0
 ; --- Deflect (Sekiro-style) ----------------------------------------------------
 ; Press guard (LT by default) just before a hit lands: the hit costs no posture
 ; and gives some back. 0 turns it off. About 220 ms is generous; 120 is strict.
-deflect_window_ms = 280
+deflect_window_ms = 200
 ; After a successful deflect, the next blocked hits within this many ms deflect as well (enemy combos,
 ; or a second enemy hitting right after the first). 0 = only the first window.
 deflect_chain_ms = 700
@@ -178,7 +183,15 @@ lock_switch = true
 ; When it fills (100) the enemy loses this share of its life (a posture break). It recovers on its own.
 deflect_posture_damage = 28
 posture_break_damage = 0.3
-enemy_posture_regen = 12
+enemy_posture_regen = 9
+; Pressure: no recovery for posture_hold_ms after the last hit or block (blocked hits count too), plus posture_hold_per_hit for each
+; recent hit (at most posture_hold_max_extra more); then the recovery builds up over posture_ramp_ms. An enemy below half life recovers
+; slower, down to posture_low_life_regen times the speed at no life.
+posture_hold_ms = 3000
+posture_hold_per_hit = 300
+posture_hold_max_extra = 2000
+posture_low_life_regen = 0.25
+posture_ramp_ms = 1500
 ; Wall hug (the game: click LS, which now toggles the crouch) on one button. Values: y, back, rs, none.
 wall_button = y
 ; The wall-hug button: a short press = wall hug; held this many ms = R3 for the game, which plays its own look through a door gap if a
@@ -366,6 +379,11 @@ void load() {
         else if (key == "deflect_chain_ms") c.deflectChainMs = int(parseFloat(value, float(c.deflectChainMs)));
         else if (key == "deflect_posture_damage") c.deflectPostureDamage = parseFloat(value, c.deflectPostureDamage);
         else if (key == "posture_break_damage") c.postureBreakDamage = parseFloat(value, c.postureBreakDamage);
+        else if (key == "posture_hold_ms") c.postureHoldMs = std::clamp(int(parseFloat(value, float(c.postureHoldMs))), 0, 20000);
+        else if (key == "posture_hold_per_hit") c.postureHoldPerHit = std::clamp(int(parseFloat(value, float(c.postureHoldPerHit))), 0, 5000);
+        else if (key == "posture_hold_max_extra") c.postureHoldMaxExtra = std::clamp(int(parseFloat(value, float(c.postureHoldMaxExtra))), 0, 20000);
+        else if (key == "posture_low_life_regen") c.postureLowLifeRegen = std::clamp(parseFloat(value, c.postureLowLifeRegen), 0.0f, 1.0f);
+        else if (key == "posture_ramp_ms") c.postureRampMs = std::clamp(parseFloat(value, c.postureRampMs), 1.0f, 20000.0f);
         else if (key == "enemy_posture_regen") c.enemyPostureRegen = parseFloat(value, c.enemyPostureRegen);
         else if (key == "wide_guard") c.wideGuard = parseFloat(value, c.wideGuard);
         else if (key == "lock_switch") c.lockSwitch = parseBool(value, c.lockSwitch);
@@ -510,7 +528,7 @@ std::atomic<int64_t> g_selfGaugeDropAt{0};
 std::atomic<int64_t> g_blockHookAt{0};
 std::atomic<uint32_t> g_lastEnemy{0};
 std::atomic<int64_t> g_lastEnemyAt{0};
-struct EnemyPosture { float value = 0; int64_t changedAt = 0; };
+struct EnemyPosture { float value = 0; int64_t changedAt = 0; float pressure = 0; };
 std::map<uint32_t, EnemyPosture> g_enemyPosture;
 std::mutex g_postureMutex;
 
@@ -539,6 +557,7 @@ void addPosture(uint32_t enemy, float amount, const Config& c) {
     EnemyPosture& e = g_enemyPosture[enemy];
     e.value += amount;
     e.changedAt = nowMs();
+    e.pressure = std::min(12.0f, e.pressure + 1.0f);   // one more hit in the string
     if (e.value >= 100.0f) {
         e.value = 0.0f;
         const float life = loadFloat(enemy + 0x118C), maxLife = loadFloat(enemy + 0x1188);
@@ -826,8 +845,17 @@ void applyFrame() {
         std::lock_guard lock(g_postureMutex);
         for (auto it = g_enemyPosture.begin(); it != g_enemyPosture.end();) {
             EnemyPosture& e = it->second;
-            if (now - e.changedAt > 2500) e.value = std::max(0.0f, e.value - c.enemyPostureRegen * float(dt));
-            if (e.value <= 0.0f && now - e.changedAt > 10000) it = g_enemyPosture.erase(it);
+            e.pressure = std::max(0.0f, e.pressure - 0.6f * float(dt));
+            const int64_t hold = c.postureHoldMs + std::min<int64_t>(c.postureHoldMaxExtra, int64_t(e.pressure * float(c.postureHoldPerHit)));
+            const int64_t since = now - e.changedAt;
+            if (since > hold && e.value > 0.0f) {
+                const float life = loadFloat(it->first + 0x118C), maxLife = loadFloat(it->first + 0x1188);
+                const float frac = maxLife > 1.0f ? std::clamp(life / maxLife, 0.0f, 1.0f) : 1.0f;
+                const float lowMul = frac >= 0.5f ? 1.0f : c.postureLowLifeRegen + (1.0f - c.postureLowLifeRegen) * (frac / 0.5f);
+                const float ramp = std::clamp(float(since - hold) / c.postureRampMs, 0.25f, 1.0f);
+                e.value = std::max(0.0f, e.value - c.enemyPostureRegen * lowMul * ramp * float(dt));
+            }
+            if (e.value <= 0.0f && since > 10000 + hold) it = g_enemyPosture.erase(it);
             else ++it;
         }
     }
@@ -858,6 +886,26 @@ void applyFrame() {
 
     const uint32_t p = player();
     if (!p) return;
+    {   // study of the guard and of the stagger after a hit: states and motions around a guard press and after damage ([guard], [hit-stun])
+        static int64_t lastDown = 0, guardWatch = 0, hitWatch = 0, nextLog = 0;
+        static float lastLife = -1.0f, lastG = -1.0f;
+        static int guardRuns = 0, hitRuns = 0;
+        const int64_t nowT = nowMs();
+        const int64_t down = g_guardDownAt.load();
+        if (down != lastDown) { lastDown = down; if (down && guardRuns < 14) { ++guardRuns; guardWatch = down + 800; nextLog = 0; logf("[guard] LT pressed (run %d)", guardRuns); } }
+        const float life = loadFloat(p + 0x118C), gg = loadFloat(p + kGauge);
+        if (lastLife >= 0.0f && hitRuns < 14 && (life < lastLife - 0.5f || gg < lastG - 2.0f)) {
+            ++hitRuns; hitWatch = nowT + 1800; nextLog = 0;
+            logf("[hit-stun] hit %d: life %.1f -> %.1f, guard %.1f -> %.1f, state %u", hitRuns, lastLife, life, lastG, gg, load32(p + 0x1220));
+        }
+        lastLife = life; lastG = gg;
+        if ((nowT < guardWatch || nowT < hitWatch) && nowT >= nextLog) {
+            nextLog = nowT + 80;
+            logf("[%s] +%lld ms state %u motion %u kind %u guard %.0f held %d", nowT < hitWatch ? "hit-stun" : "guard",
+                 (long long)(nowT < hitWatch ? 1800 - (hitWatch - nowT) : 800 - (guardWatch - nowT)), load32(p + 0x1220), load32(p + 0xE34),
+                 load32(p + 0x1128), loadFloat(p + kGauge), g_guardHeld.load() ? 1 : 0);
+        }
+    }
     if (!g_pullActive.load()) steer(p, c, dt);
     if (c.aimWalk && !g_pullActive.load() && nowMs() - g_aimAt.load() < 150 && load32(p + 0x1220) != 45 && dt > 0.0) {   // slow walk while aiming
         const float sx = g_stickX, sy = g_stickY, mag = std::min(1.0f, std::sqrt(sx * sx + sy * sy));

@@ -356,3 +356,12 @@ animations), which is why the log is needed.
   `[hook-surface] attribute 0x... normal (..) at (x, y, z)`; with the position of a tree or of the start area in the log, put that
   attribute (hex) in `hook_reject_attr = 0x..., 0x...` and those surfaces are refused (a point is refused when its attribute has any of the bits).
 - Rebuild note: native_overrides.cpp changed (the ray override), so delete `%APPDATA%\TenchuZRecomp\tenchu_game.dll`.
+
+## v45: parry window, posture bar of the enemy, and a study of the guard and the stagger
+- `deflect_window_ms` is 200 now (12 frames at 60 fps; it counts from the press of the guard).
+- Enemy posture bar: it no longer recovers 2.5 s after the last hit. `posture_hold_ms` (3000) with no recovery after the last hit or block,
+  plus `posture_hold_per_hit` (300 ms per recent hit, at most `posture_hold_max_extra` 2000): a string of hits keeps the bar up longer.
+  Then it recovers from a quarter of `enemy_posture_regen` (9/s, was 12) to full over `posture_ramp_ms` (1500). Below half life the
+  recovery is multiplied from 1 down to `posture_low_life_regen` (0.25) at no life.
+- Not done: the guard's speed and the recovery from the stagger. The states of the game for them are not known. The log now has
+  `[guard] +N ms state .. motion ..` (800 ms after each LT press, 14 times) and `[hit-stun] +N ms state ..` (1.8 s after each hit taken, 14 times).
