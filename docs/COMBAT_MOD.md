@@ -312,3 +312,10 @@ animations), which is why the log is needed.
   front. The plugin does not know where doors are, the game decides. Without a door R3 opens the first-person view (press R3 to leave).
 - Every R3 press (real or tapped) is logged for 2.5 s: `[peek] state N motion M kind K firstPerson F pos`. With one log of a real peek at a
   door the plugin can tell a peek from a plain aim (state/motion) and only tap R3 at doors.
+
+
+## v41: the door peek only on the wall-hug button
+- From the v39 log: R3 at a door while standing (state 0) walks to the door and peeks (state 45, motion 518, kind 13; R3 again = motion 522,
+  back to state 2/0); in the wall hug (state 16) R3 does nothing. The v39 tap never fired because the hug is a toggle: nobody held Y.
+- Now (`door_peek_ms` = 300): a short press of Y = wall hug (an L3 click on release); held 300 ms = R3 for the game (if hugging, L3
+  first to leave the hug, then R3 200 ms later); a press while peeking leaves it. The real R3 is not touched. `door_peek_ms = 0` restores the old behaviour. Everything is logged as `[peek]`.
