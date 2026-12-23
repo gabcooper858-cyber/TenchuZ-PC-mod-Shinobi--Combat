@@ -276,6 +276,9 @@ void storeVec3(uint32_t address, const float v[3]) {
 }
 
 // Runs the verdict (original) on the fan. Returns the context of the first success, else of the plain call.
+// The wall's normal at the point the last probe chose (two more hits around it give a plane); valid only if both extra rays hit.
+float g_fanNormal[3] = {0, 0, 0};
+bool g_fanNormalOk = false;
 bool hookFan(PPCContext& ctx, uint8_t* base, uint32_t player, PPCFunc* verdict, bool remember) {
     float a[3], b[3];
     loadVec3(kCamGlobalA, a);
@@ -451,6 +454,45 @@ bool hookFan(PPCContext& ctx, uint8_t* base, uint32_t player, PPCFunc* verdict, 
         ctx = accepted;
         bestPitch = topPitch;
     }
+    g_fanNormalOk = false;
+    if (found && !usedFallback && !remember) {
+        // The wall around the chosen point: one more hit to the side and one lower (1.5 degrees each) make a plane with it. The normal
+        // lets the plugin end a pull in front of the wall instead of along it (a pull thrown sideways ended inside the wall).
+        uint32_t keep[8];
+        for (int i = 0; i < 4; ++i) { keep[i] = load32(player + 4416 + 4 * i); keep[4 + i] = load32(player + 5200 + 4 * i); }
+        const float top[3] = {loadFloat(player + 4416), loadFloat(player + 4420), loadFloat(player + 4424)};
+        auto hitAt = [&](float yaw, float pitch, float* out) -> bool {
+            const float cp = std::cos(pitch);
+            const float dir[3] = {cp * std::sin(yaw), std::sin(pitch), cp * std::cos(yaw)};
+            const float t[3] = {eye[0] + dir[0] * length, eye[1] + dir[1] * length, eye[2] + dir[2] * length};
+            storeVec3(targetAddr, t);
+            PPCContext trial = ctx;
+            trial.r3.u64 = player;
+            verdict(trial, base);
+            if (int32_t(trial.r3.u32) <= 0) return false;
+            out[0] = loadFloat(player + 4416); out[1] = loadFloat(player + 4420); out[2] = loadFloat(player + 4424);
+            const float ex = out[0] - top[0], ey = out[1] - top[1], ez = out[2] - top[2];
+            const float dl = std::sqrt(ex * ex + ey * ey + ez * ez);
+            return dl > 5.0f && dl < 250.0f;  // close enough to be the same wall
+        };
+        float a[3], b[3];
+        bool okA = hitAt(bestYaw + 1.5f * kDeg, bestPitch, a);
+        if (!okA) okA = hitAt(bestYaw - 1.5f * kDeg, bestPitch, a);
+        const bool okB = hitAt(bestYaw, bestPitch - 1.5f * kDeg, b);
+        if (okA && okB) {
+            const float u[3] = {a[0] - top[0], a[1] - top[1], a[2] - top[2]}, v[3] = {b[0] - top[0], b[1] - top[1], b[2] - top[2]};
+            float n[3] = {u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]};
+            const float nl = std::sqrt(n[0] * n[0] + n[1] * n[1] + n[2] * n[2]);
+            if (nl > 1.0f) {
+                for (float& c : n) c /= nl;
+                if (n[0] * (eye[0] - top[0]) + n[1] * (eye[1] - top[1]) + n[2] * (eye[2] - top[2]) < 0.0f)
+                    for (float& c : n) c = -c;  // toward the player
+                for (int i = 0; i < 3; ++i) g_fanNormal[i] = n[i];
+                g_fanNormalOk = true;
+            }
+        }
+        for (int i = 0; i < 4; ++i) { store32(player + 4416 + 4 * i, keep[i]); store32(player + 5200 + 4 * i, keep[4 + i]); }
+    }
     if (pathCheck && !remember) {  // a line in the log now and then, to see whether the path test is doing anything
         static int probes = 0, withPoint = 0, fallbacks = 0, skippedPoints = 0;
         ++probes;
@@ -573,6 +615,8 @@ static bool projectHookPoint(const float* point, float& tx, float& ty) {
 
 namespace {
 float g_probePoint[3];
+float g_probeNormal[3];
+bool g_probeNormalOk = false;
 std::atomic<int64_t> g_probeAtMs{0};
 std::atomic<int> g_motionRequest{-1};
 std::atomic<int> g_stateRequest{-1};
@@ -593,6 +637,14 @@ int probedHookPoint(float* out3) {
     const int64_t now = int64_t(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count());
     if (!at || now - at > 400 || !out3) return 0;
     for (int i = 0; i < 3; ++i) out3[i] = g_probePoint[i];
+    return 1;
+}
+// The wall's unit normal (toward the player) at the point the probe found, if the probe could work it out; same freshness as the point.
+int probedHookNormal(float* out3) {
+    const int64_t at = g_probeAtMs.load();
+    const int64_t now = int64_t(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count());
+    if (!at || now - at > 400 || !out3 || !g_probeNormalOk) return 0;
+    for (int i = 0; i < 3; ++i) out3[i] = g_probeNormal[i];
     return 1;
 }
 bool projectWorldPoint(const float* point, float& tx, float& ty) { return projectHookPoint(point, tx, ty); }
@@ -630,6 +682,8 @@ void hookAssistProbe(PPCContext& ctx, uint8_t* base) {
                 if (available) {
                     for (int i = 0; i < 3; ++i) point[i] = loadFloat(player + 4416 + 4 * i);
                     for (int i = 0; i < 3; ++i) g_probePoint[i] = point[i];
+                    for (int i = 0; i < 3; ++i) g_probeNormal[i] = g_fanNormal[i];
+                    g_probeNormalOk = g_fanNormalOk;
                     g_probeAtMs.store(int64_t(std::chrono::duration_cast<std::chrono::milliseconds>(
                         std::chrono::steady_clock::now().time_since_epoch()).count()));
                 }

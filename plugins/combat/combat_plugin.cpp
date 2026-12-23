@@ -111,6 +111,9 @@ struct Config {
     float hookFlingUp = 330.0f;
     bool hookFace = true;            // the character always faces the way it is going during the hook
     bool hookNative = true;          // use the game's own hook states (throw + zip, its collision, animations and facing)
+    bool hookAirNative = true;       // air: try the game's own zip (state 35) first; if it refuses, the plugin's own pull
+    float hookStopDist = 175.0f;     // the own pull ends this far from the point, like the game's zip (165-182 in the log); 0 = the old stand-off/rise
+    float hookWallMargin = 60.0f;    // the own pull's end point is kept at least this far in front of the wall (when the wall's normal is known)
     float hookNativeWait = -1.0f;    // ground: seconds in the throw state before the zip (-1 = from the distance; the game's own is a fixed 2 s)
     float hookNativeSpeed = 1500.0f; // ... with this zip speed (units/s; the game's own is about 727)
     float hookAirTurn = 10.0f;      // air: how fast the velocity follows the point (1/s; higher = sharper turn)
@@ -265,6 +268,12 @@ hook_native_speed = 1500
 ; The game's throw waits a fixed 2 s before the zip starts (a timer at player+0x10E8). The plugin shortens it to the time the hook
 ; needs to reach the point (distance / hook_rope_speed + 0.12 s, between 0.25 and 0.6 s). Set seconds here to force a value.
 hook_native_wait = -1
+; In the air the game's own zip is tried first (its throw state is skipped); if the game refuses it, the plugin's own pull runs.
+hook_air_native = true
+; The plugin's own pull stops this far from the point, like the game's zip (165-182 units in the log), and its end point is kept at
+; least hook_wall_margin units in front of the wall when the wall's direction is known (hook_stop_dist = 0: the old stand-off/rise).
+hook_stop_dist = 175
+hook_wall_margin = 60
 ; Pull animation when thrown from the air (284 = the game's flagged variant; 282 = same as on the ground).
 hook_motion_pull_air = 284
 ; Ground: the character stays on the ground while the hook flies out (speed in units/s), then is pulled.
@@ -379,6 +388,9 @@ void load() {
         else if (key == "hook_fling_up") c.hookFlingUp = std::clamp(parseFloat(value, c.hookFlingUp), 0.0f, 1200.0f);
         else if (key == "hook_face") c.hookFace = parseBool(value, c.hookFace);
         else if (key == "hook_native") c.hookNative = parseBool(value, c.hookNative);
+        else if (key == "hook_air_native") c.hookAirNative = parseBool(value, c.hookAirNative);
+        else if (key == "hook_stop_dist") c.hookStopDist = std::clamp(parseFloat(value, c.hookStopDist), 0.0f, 400.0f);
+        else if (key == "hook_wall_margin") c.hookWallMargin = std::clamp(parseFloat(value, c.hookWallMargin), 0.0f, 200.0f);
         else if (key == "hook_native_wait") c.hookNativeWait = std::clamp(parseFloat(value, c.hookNativeWait), -1.0f, 2.0f);
         else if (key == "hook_native_speed") c.hookNativeSpeed = std::clamp(parseFloat(value, c.hookNativeSpeed), 300.0f, 4000.0f);
         else if (key == "hook_air_turn") c.hookAirTurn = std::clamp(parseFloat(value, c.hookAirTurn), 2.0f, 40.0f);
@@ -1015,6 +1027,9 @@ struct Pull {
     float nativeWait = 0.4f;        // seconds of the game's throw state before the zip is let go
     bool nativeSkipped = false;
     float lastTravel[2] = {0, 1};   // ground-plane direction of the last travel (the hop continues it)
+    bool nativeAir = false;         // the game's own zip was started from the air (state 35 straight away)
+    bool airAccepted = false;       // ... and it has moved the player
+    float nativeStart[3] = {0, 0, 0};
 } g_pull;
 constexpr uint32_t kGravityAddr = 0x8200E600;
 constexpr double kMaxFrameSec = 0.05;     // a frame longer than this (a hitch) advances the pull by this much only
@@ -1214,7 +1229,31 @@ void startOwn(const float* pt) {
     dx /= h; dz /= h;
     g_pull.from[0] = px; g_pull.from[1] = py; g_pull.from[2] = pz;
     const Config& c = config();
-    g_pull.to[0] = pt[0] - dx * c.hookStandoff; g_pull.to[1] = pt[1] + c.hookRise; g_pull.to[2] = pt[2] - dz * c.hookStandoff;
+    {   // like the game's own zip, which stops about 175 units from the point (165-182 in the log) and hangs the character there
+        const float lx = pt[0] - px, ly = pt[1] - py, lz = pt[2] - pz;
+        const float ll = std::sqrt(lx * lx + ly * ly + lz * lz);
+        if (c.hookStopDist > 0.0f && ll > 1.0f) {
+            const float stop = std::min(c.hookStopDist, ll * 0.6f);
+            g_pull.to[0] = pt[0] - lx / ll * stop; g_pull.to[1] = pt[1] - ly / ll * stop; g_pull.to[2] = pt[2] - lz / ll * stop;
+        } else {
+            g_pull.to[0] = pt[0] - dx * c.hookStandoff; g_pull.to[1] = pt[1] + c.hookRise; g_pull.to[2] = pt[2] - dz * c.hookStandoff;
+        }
+        // Thrown sideways along a wall, the end point would be inside it or against it: keep it in front of the wall (its normal comes
+        // from the probe that found the point).
+        float nrm[3];
+        if (c.hookWallMargin > 0.0f && g_api->hookNormal && g_api->size >= offsetof(TzPluginApi, hookNormal) + sizeof(void*) && g_api->hookNormal(nrm)) {
+            const float nh = std::sqrt(nrm[0] * nrm[0] + nrm[2] * nrm[2]);
+            if (nh > 0.4f) {
+                const float nx = nrm[0] / nh, nz = nrm[2] / nh;
+                const float sd = (g_pull.to[0] - pt[0]) * nx + (g_pull.to[2] - pt[2]) * nz;  // how far in front of the wall the end point is
+                if (sd < c.hookWallMargin) {
+                    g_pull.to[0] += nx * (c.hookWallMargin - sd);
+                    g_pull.to[2] += nz * (c.hookWallMargin - sd);
+                    logf("[hook-own] end point moved %.0f units out of the wall (normal (%.2f, %.2f))", c.hookWallMargin - sd, nx, nz);
+                }
+            }
+        }
+    }
     g_pull.dir[0] = dx; g_pull.dir[1] = dz;
     const float dist = std::sqrt((g_pull.to[0] - px) * (g_pull.to[0] - px) + (g_pull.to[1] - py) * (g_pull.to[1] - py) +
                                  (g_pull.to[2] - pz) * (g_pull.to[2] - pz));
@@ -1307,8 +1346,9 @@ void startPull() {
     const float dx0 = pt[0] - loadFloat(pl + 0x70), dz0 = pt[2] - loadFloat(pl + 0x78);
     const uint32_t s0 = load32(pl + 0x1220);
     const bool inAir = s0 == 11 || s0 == 12 || s0 == 13 || s0 == 15;
-    // In the air the game refuses its own hook (the log: state 15 within 0.03 s, every time), so the plugin's own pull starts at once.
-    if (!c.hookNative || inAir || !g_api->setState || std::sqrt(dx0 * dx0 + dz0 * dz0) < 40.0f) { startOwn(pt); return; }
+    // In the air the game refuses its own throw state (the log: state 15 within 0.03 s, every time). The zip state (35) is tried straight
+    // away instead, and if the game does not keep it (see nativeFrame) the plugin's own pull takes over.
+    if (!c.hookNative || (inAir && !c.hookAirNative) || !g_api->setState || std::sqrt(dx0 * dx0 + dz0 * dz0) < 40.0f) { startOwn(pt); return; }
     // The game's own hook: the point goes where its verdict stores it (+0x1140 and +0x1450), then the throw state (34); the
     // game's handlers play the animations, zip with its own collision and face the character.
     for (int i = 0; i < 3; ++i) { storeFloat(pl + 0x1140 + 4 * i, pt[i]); storeFloat(pl + 0x1450 + 4 * i, pt[i]); }
@@ -1326,11 +1366,15 @@ void startPull() {
         g_pull.nativeWait = c.hookNativeWait >= 0.0f ? c.hookNativeWait : std::clamp(d / c.hookRopeSpeed + 0.12f, 0.25f, 0.6f);
     }
     g_pull.lastMs = g_pull.startMs = nowMs();
-    g_pull.fromAir = false;
+    g_pull.fromAir = inAir;
+    g_pull.nativeAir = inAir;
+    g_pull.airAccepted = false;
+    for (int i = 0; i < 3; ++i) g_pull.nativeStart[i] = loadFloat(pl + 0x70 + 4 * i);
     g_pull.active = true;
     g_pullActive.store(true);
-    g_api->setState(34);
-    logf("[hook-native] point (%.0f, %.0f, %.0f), state %u -> 34, zip speed %.0f/s", pt[0], pt[1], pt[2], load32(pl + 0x1220), c.hookNativeSpeed);
+    g_api->setState(inAir ? 35 : 34);
+    logf("[hook-native] point (%.0f, %.0f, %.0f), state %u -> %d, zip speed %.0f/s%s", pt[0], pt[1], pt[2], load32(pl + 0x1220), inAir ? 35 : 34,
+         c.hookNativeSpeed, inAir ? " (from the air: the zip state straight away)" : "");
 }
 
 void nativeFrame(uint32_t pl, double dt) {
@@ -1341,6 +1385,22 @@ void nativeFrame(uint32_t pl, double dt) {
         logf("[hook-native] state %u at %.2f s, player at (%.0f, %.0f, %.0f)", st, g_pull.nativeT, loadFloat(pl + 0x70), loadFloat(pl + 0x74), loadFloat(pl + 0x78));
     }
     if (st == 34 || st == 35) g_pull.nativeSeen = true;
+    if (g_pull.nativeAir) {   // from the air: has the game kept the zip and moved the player? if not, the plugin's own pull
+        const float mx = loadFloat(pl + 0x70) - g_pull.nativeStart[0], my = loadFloat(pl + 0x74) - g_pull.nativeStart[1], mz = loadFloat(pl + 0x78) - g_pull.nativeStart[2];
+        const float moved = std::sqrt(mx * mx + my * my + mz * mz);
+        if (st == 35 && moved > 100.0f && !g_pull.airAccepted) {
+            g_pull.airAccepted = true;
+            logf("[hook-native] the game's zip works from the air: moved %.0f units in %.2f s", moved, g_pull.nativeT);
+        }
+        if (!g_pull.airAccepted && ((g_pull.nativeT > 0.10 && st != 35) || g_pull.nativeT > 0.60)) {
+            float pt[3] = {g_pull.nativePt[0], g_pull.nativePt[1], g_pull.nativePt[2]};
+            logf("[hook-native] the game did not keep the zip in the air (state %u after %.2f s, moved %.0f): the plugin's own pull", st, g_pull.nativeT, moved);
+            if (st == 35 && g_api->setState) g_api->setState(15);
+            endNative("air refused");
+            startOwn(pt);
+            return;
+        }
+    }
     {   // physics study: what the game's own zip writes each frame (displacement +0xD60/+0xD64/+0xD68, position +0x70 and +0xD80)
         static int logged = 0;
         if (st == 35 && logged < 40) {

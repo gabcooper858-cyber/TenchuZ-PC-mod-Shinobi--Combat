@@ -85,6 +85,7 @@ void loadAll() {
     api.playMotion = &plugins::requestMotion;
     api.setState = &plugins::requestState;
     api.motionSeconds = &plugins::motionSeconds;
+    api.hookNormal = &plugins::probedHookNormal;
     g_modsDir = host::modsDirectory().string();
     api.modsDirUtf8 = g_modsDir.c_str();
 

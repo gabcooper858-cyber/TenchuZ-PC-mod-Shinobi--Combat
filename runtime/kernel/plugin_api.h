@@ -42,6 +42,8 @@ typedef struct TzPluginApi {
     // Length in seconds of a motion of player.m (the game's own animation, read from the disc): 0 = unknown. Check that
     // `size` covers this field before calling it.
     float (*motionSeconds)(int motion);
+    // The wall's unit normal (toward the player) at the hook point of the last probe: 1 and fills out3, 0 when not known. Check `size`.
+    int (*hookNormal)(float* out3);
 } TzPluginApi;
 
 typedef struct TzPostureEnemy { float x, y, z, fill, maxLife; } TzPostureEnemy;

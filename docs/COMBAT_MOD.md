@@ -290,3 +290,19 @@ animations), which is why the log is needed.
   state waits on is another field (or +0x10E8 is zeroed before the comparison). During the first three hooks the log now has
   `[hook-native] throw state discovery ...`: the value of +0x10E8 and of the step counter, and the floats of the player block
   (+0x1080..+0x117F) that grew by about the elapsed time in 0.24 s: the candidates for the real clock.
+
+## v37: the air hook on the game's own zip, a pose like the game's, and the wall's normal
+- Why the air hook flicked: it ended 55 units above the point and 35 in front of it, but the game's own zip ends where it is about
+  165-182 units (3D) from the point (every ground hook of the logs), and hangs the character there (state 32). So the game's ledge logic
+  snapped the character from the plugin's pose to its own: the flick.
+- Air, first choice: the game's own zip. The point goes where the verdict puts it, the state is set to 35 straight away (the throw state
+  34 is what the game refuses in the air) and `nativeFrame` watches it: if the state stays 35 and the player has moved 100 units, the game
+  does the rest (movement with its collision, the turn, the hang at the end, like on the ground: `[hook-native] the game's zip works from
+  the air`). If not (the state is not 35 after 0.10 s, or no movement in 0.6 s) the log says `the game did not keep the zip in the air`
+  and the plugin's own pull starts. `hook_air_native = false` skips the attempt.
+- The plugin's own pull (the fallback, and the ground when the native hook is off) now ends `hook_stop_dist` (175) units short of the point
+  along the line from the player, like the game's zip, not above and in front. And when the wall's normal is known it keeps the end point at
+  least `hook_wall_margin` (60) units in front of the wall (`[hook-own] end point moved ...`): thrown sideways along a wall, the old end
+  point was inside it.
+- The wall's normal comes from the point search (`hookFan`): after the point is chosen, one more hit 1.5 degrees to the side and one 1.5
+  degrees lower make a plane with it (new API field `hookNormal`, toward the player; 0 when either ray misses).
