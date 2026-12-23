@@ -64,6 +64,7 @@ struct Config {
     float wideGuard = 0.4f;             // while guarding, hits that get past the block do this much less damage
     bool lockSwitch = true;             // flick the right stick while locked on (RT) to change target
     bool postureBar = true;             // posture bars on the screen (yours and your enemy's)
+    int doorPeekMs = 350;               // hold the wall-hug button this long: also taps R3, the game's own look through a door gap (0 = off)
     std::string wallButton = "y";       // wall hug (the game: click LS) on one button; the roll then keeps RB + A
     float deflectGaugeGain = 12.0f;     // gauge restored by a successful deflect (of 100)
     float deflectPunish = 0.0f;         // guard damage still taken on a deflect, as a share of the hit
@@ -171,6 +172,9 @@ posture_break_damage = 0.3
 enemy_posture_regen = 12
 ; Wall hug (the game: click LS, which now toggles the crouch) on one button. Values: y, back, rs, none.
 wall_button = y
+; Holding that button this many ms also taps R3 once: the game then plays its own look through the gap of a door, if a door is in
+; front (else R3 opens the first-person view). 0 = off. Every R3 is logged as [peek] with the state/motion, send the log.
+door_peek_ms = 350
 deflect_gauge_gain = 12
 ; Share of the guard damage you still take on a deflect (0 = none).
 deflect_punish = 0.0
@@ -344,6 +348,7 @@ void load() {
         else if (key == "lock_switch") c.lockSwitch = parseBool(value, c.lockSwitch);
         else if (key == "posture_bar") c.postureBar = parseBool(value, c.postureBar);
         else if (key == "wall_button") c.wallButton = value;
+        else if (key == "door_peek_ms") c.doorPeekMs = std::clamp(int(parseFloat(value, float(c.doorPeekMs))), 0, 3000);
         else if (key == "deflect_gauge_gain") c.deflectGaugeGain = parseFloat(value, c.deflectGaugeGain);
         else if (key == "deflect_punish") c.deflectPunish = parseFloat(value, c.deflectPunish);
         else if (key == "posture_on_hit_enemies") c.postureOnHitEnemies = parseFloat(value, c.postureOnHitEnemies);
@@ -1815,10 +1820,12 @@ int rightSign() {
 }
 int hookAssist() { return config().enabled && config().hookAssist ? (1 | (config().hookPathCheck ? 2 : 0)) : 0; }  // bit 1: path check
 
+uint16_t g_rawButtons = 0;  // the pad as the game's player pressed it, before this filter changed it
 void filterPad(TzPad* pad) {
     const Config& c = config();
     g_stickX = std::clamp(pad->leftX / 32767.0f, -1.0f, 1.0f);
     g_stickY = std::clamp(pad->leftY / 32767.0f, -1.0f, 1.0f);
+    g_rawButtons = pad->buttons;
     const bool r3Hook = hookButtonBit(c.hookButton) == 0x0080;
     if (c.disableR3 && !r3Hook) pad->buttons &= ~uint16_t(0x0080);
 
@@ -1840,6 +1847,34 @@ void filterPad(TzPad* pad) {
         const uint16_t wb = c.wallButton == "y" ? 0x8000 : c.wallButton == "back" ? 0x0020 : c.wallButton == "rs" ? 0x0080 : 0;
         if (wb && wb != hookButtonBit(c.hookButton)) {
             if (pad->buttons & wb) { pad->buttons &= ~wb; pad->buttons |= 0x0040; }
+        }
+    }
+
+    // Door peek: the game's R3 looks through a door gap when a door is in front (it plays its own animation). Holding the wall-hug
+    // button for doorPeekMs also taps R3 once, so the game decides if there is a door. Every R3 (real or tapped) is logged for a
+    // while with the state/motion/camera, to learn what the peek looks like (state, motion), so a door can be told from a plain aim.
+    {
+        static int64_t yDownAt = 0, tapUntil = 0, watchUntil = 0, lastLog = 0;
+        static bool tapped = false, r3Prev = false;
+        const uint16_t wb = c.wallButton == "y" ? 0x8000 : c.wallButton == "back" ? 0x0020 : 0;
+        const int64_t now = nowMs();
+        const bool yDown = wb && (g_rawButtons & wb) != 0;
+        if (yDown && !yDownAt) { yDownAt = now; tapped = false; }
+        if (!yDown) yDownAt = 0;
+        if (c.doorPeekMs > 0 && yDownAt && !tapped && now - yDownAt >= c.doorPeekMs && !g_firstPerson) {
+            tapped = true;
+            tapUntil = now + 90;
+            logf("[peek] R3 tapped after %d ms on the wall-hug button", c.doorPeekMs);
+        }
+        if (now < tapUntil) pad->buttons |= 0x0080;
+        const bool r3 = (pad->buttons & 0x0080) != 0;
+        if (r3 && !r3Prev) { watchUntil = now + 2500; lastLog = 0; logf("[peek] R3 down"); }
+        r3Prev = r3;
+        if (now < watchUntil && now - lastLog >= 150) {
+            lastLog = now;
+            if (const uint32_t pl = player())
+                logf("[peek] state %u motion %u kind %u firstPerson %d pos (%.0f, %.0f, %.0f)", load32(pl + 0x1220), load32(pl + 0xE34), load32(pl + 0x1128),
+                     g_firstPerson ? 1 : 0, loadFloat(pl + 0x70), loadFloat(pl + 0x74), loadFloat(pl + 0x78));
         }
     }
 

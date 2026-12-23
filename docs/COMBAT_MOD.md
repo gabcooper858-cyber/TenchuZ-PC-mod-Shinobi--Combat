@@ -306,3 +306,9 @@ animations), which is why the log is needed.
   point was inside it.
 - The wall's normal comes from the point search (`hookFan`): after the point is chosen, one more hit 1.5 degrees to the side and one 1.5
   degrees lower make a plane with it (new API field `hookNormal`, toward the player; 0 when either ray misses).
+
+## v38: door peek on the wall-hug button
+- Holding the wall-hug button (Y) for `door_peek_ms` (350) also taps R3 once: the game's own R3 looks through a door gap when a door is in
+  front. The plugin does not know where doors are, the game decides. Without a door R3 opens the first-person view (press R3 to leave).
+- Every R3 press (real or tapped) is logged for 2.5 s: `[peek] state N motion M kind K firstPerson F pos`. With one log of a real peek at a
+  door the plugin can tell a peek from a plain aim (state/motion) and only tap R3 at doors.
