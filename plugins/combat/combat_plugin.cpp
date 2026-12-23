@@ -1861,12 +1861,12 @@ void filterPad(TzPad* pad) {
         const bool yDown = wb && (g_rawButtons & wb) != 0;
         if (yDown && !yDownAt) { yDownAt = now; tapped = false; }
         if (!yDown) yDownAt = 0;
-        if (c.doorPeekMs > 0 && yDownAt && !tapped && now - yDownAt >= c.doorPeekMs && !g_firstPerson) {
+        if (c.doorPeekMs > 0 && yDownAt && !tapped && now - yDownAt >= c.doorPeekMs) {
             tapped = true;
-            tapUntil = now + 90;
+            tapUntil = now + 220;
             logf("[peek] R3 tapped after %d ms on the wall-hug button", c.doorPeekMs);
         }
-        if (now < tapUntil) pad->buttons |= 0x0080;
+        if (now < tapUntil) { pad->buttons |= 0x0080; pad->buttons &= ~uint16_t(0x0040); }  // R3 alone, as a real click
         const bool r3 = (pad->buttons & 0x0080) != 0;
         if (r3 && !r3Prev) { watchUntil = now + 2500; lastLog = 0; logf("[peek] R3 down"); }
         r3Prev = r3;
