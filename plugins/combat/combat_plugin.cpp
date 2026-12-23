@@ -89,7 +89,6 @@ struct Config {
     std::string rollButton = "none";  // one button for the roll (the game wants RB + A): y, back, ls, rs, none
     int rollMs = 170;
     std::string hookButton = "lb2";  // one-button hook: enters the aim view, fires if a point is valid, leaves
-    bool crouchToggle = true;    // L3 toggles a fixed crouch (RB held for you) until pressed again
     int hookMotionThrow = 281;   // player.m motion played when the air pull starts (the game's hook throw)
     int hookMotionPull = 282;    // ... and halfway through the pull (-1 = none)
     bool hookOwnAir = true;      // the air hook is the plugin's own pull (the game's aim code refuses it in the air)
@@ -124,6 +123,10 @@ struct Config {
     bool hideAimView = true;     // during the one-button hook the camera stays in third person (no first-person flash)
     bool disableR3 = false;      // swallow R3 (the first-person view; it also blocks aiming the hook)
     // Over-the-shoulder camera
+    bool aimShoulder = true;         // first-person aim (hold Y with no door / R3) shows an over-the-shoulder zoom instead; the aim stays
+    float aimDistance = 150.0f;      // the zoom camera sits this far behind the head ...
+    float aimOffset = 45.0f;         // ... this far to the side (sign of camera_shoulder_offset) ...
+    float aimHeight = 12.0f;         // ... and this much higher
     float shoulderOffset = 45.0f;   // units to the right (negative = left shoulder), 0 = off
     float cameraDistance = 0.9f;    // the follow distance, as a share of the game's own
     float cameraHeight = 8.0f;      // units up
@@ -235,8 +238,12 @@ disable_r3 = false
 ; LB still uses the item; not while aiming in first person), r3, none (the game's own R3 + LB),
 ; back, ls, dpad_up, dpad_down, dpad_left, dpad_right (that button's own job is lost).
 hook_button = lb2
-; L3 toggles a fixed crouch: it holds RB for you until you press L3 again (wall hug on L3 is lost).
-crouch_toggle = true
+; The first-person aim view is replaced by an over-the-shoulder zoom (the camera glides back and to the side of the head, the aim direction
+; is the same). The door peek keeps its own camera. aim_shoulder_distance / _offset / _height tune it; the side follows camera_shoulder_offset.
+aim_shoulder = true
+aim_shoulder_distance = 150
+aim_shoulder_offset = 45
+aim_shoulder_height = 12
 ; Hook assist: the game checks a fan of directions in front of the camera (raised up to 60 degrees,
 ; turned up to 28 degrees each way) for a wall or ledge it can hook, so you do not need to look
 ; up. A ring appears on screen while a hook point is available.
@@ -361,6 +368,10 @@ void load() {
         else if (key == "landing_stagger_height") c.landingStaggerHeight = parseFloat(value, c.landingStaggerHeight);
         else if (key == "grapple_speed") c.grappleSpeed = parseFloat(value, c.grappleSpeed);
         else if (key == "grapple_range") c.grappleRange = parseFloat(value, c.grappleRange);
+        else if (key == "aim_shoulder") c.aimShoulder = parseBool(value, c.aimShoulder);
+        else if (key == "aim_shoulder_distance") c.aimDistance = std::clamp(parseFloat(value, c.aimDistance), 0.0f, 400.0f);
+        else if (key == "aim_shoulder_offset") c.aimOffset = std::clamp(parseFloat(value, c.aimOffset), 0.0f, 150.0f);
+        else if (key == "aim_shoulder_height") c.aimHeight = std::clamp(parseFloat(value, c.aimHeight), -50.0f, 100.0f);
         else if (key == "camera_shoulder_offset") c.shoulderOffset = parseFloat(value, c.shoulderOffset);
         else if (key == "camera_distance") c.cameraDistance = parseFloat(value, c.cameraDistance);
         else if (key == "camera_height") c.cameraHeight = parseFloat(value, c.cameraHeight);
@@ -370,7 +381,7 @@ void load() {
         else if (key == "roll_button") c.rollButton = value;
         else if (key == "roll_ms") c.rollMs = int(parseFloat(value, float(c.rollMs)));
         else if (key == "hook_button") c.hookButton = value;
-        else if (key == "crouch_toggle") c.crouchToggle = parseBool(value, c.crouchToggle);
+        else if (key == "crouch_toggle") { /* removed in v43: L3 is the game's own again */ }
         else if (key == "hook_motion_throw") c.hookMotionThrow = int(parseFloat(value, float(c.hookMotionThrow)));
         else if (key == "hook_motion_pull") c.hookMotionPull = int(parseFloat(value, float(c.hookMotionPull)));
         else if (key == "hook_own_air") c.hookOwnAir = parseBool(value, c.hookOwnAir);
@@ -935,7 +946,35 @@ void adjustCamera(float* eye, float* target) {
     g_firstPerson = true;
     const float position[3] = {loadFloat(p + 0x70), loadFloat(p + 0x74), loadFloat(p + 0x78)};
     const float away = distance3(eye, target);
-    if (!(away > 100.0f) || !(away < 1000.0f) || distance3(target, position) > 300.0f) return;
+    if (!(away > 100.0f) || !(away < 1000.0f) || distance3(target, position) > 300.0f) {
+        // Not a follow camera. A first-person aim view (eye at the head, not the door peek) becomes an over-the-shoulder zoom.
+        static int64_t zoomT0 = 0;
+        const float headDist = std::sqrt((eye[0] - position[0]) * (eye[0] - position[0]) + (eye[1] - position[1]) * (eye[1] - position[1]) + (eye[2] - position[2]) * (eye[2] - position[2]));
+        const bool aim = c.aimShoulder && load32(p + 0x1220) != 45 && headDist < 170.0f && away > 1.0f && g_haveThirdPerson;
+        if (!aim) { zoomT0 = 0; return; }
+        const int64_t now = nowMs();
+        if (!zoomT0) zoomT0 = now;
+        const float k = std::clamp(float(now - zoomT0) / 250.0f, 0.0f, 1.0f), blend = k * k * (3.0f - 2.0f * k);
+        float fw[3] = {target[0] - eye[0], target[1] - eye[1], target[2] - eye[2]};
+        for (float& v : fw) v /= away;
+        float rt[3] = {fw[2], 0.0f, -fw[0]};
+        const float flat2 = std::sqrt(rt[0] * rt[0] + rt[2] * rt[2]);
+        if (flat2 < 0.05f) return;
+        rt[0] /= flat2; rt[2] /= flat2;
+        const float side = c.shoulderOffset < 0.0f ? -c.aimOffset : c.aimOffset;
+        float e2[3];
+        for (int i = 0; i < 3; ++i) e2[i] = eye[i] - fw[i] * c.aimDistance + rt[i] * side;
+        e2[1] += c.aimHeight;
+        // glide from the last follow camera (eye and target) to the zoom camera
+        for (int i = 0; i < 3; ++i) {
+            const float tEye = g_thirdPerson[i], tTar = g_thirdPerson[4 + i];
+            eye[i] = tEye + (e2[i] - tEye) * blend;
+            target[i] = tTar + (target[i] - tTar) * blend;
+        }
+        static bool logged = false;
+        if (!logged) { logged = true; logf("[aim] over-the-shoulder zoom on (head distance %.0f)", headDist); }
+        return;
+    }
     remember.ok = true;  // a follow camera
     g_firstPerson = false;
     {
@@ -1829,19 +1868,6 @@ void filterPad(TzPad* pad) {
     const bool r3Hook = hookButtonBit(c.hookButton) == 0x0080;
     if (c.disableR3 && !r3Hook) pad->buttons &= ~uint16_t(0x0080);
 
-    // L3 toggles a fixed crouch: RB (the game's crouch) is held for you until L3 is pressed again.
-    if (c.crouchToggle && c.hookButton != "ls") {
-        static bool l3Prev = false, crouched = false;
-        const bool l3 = (pad->buttons & 0x0040) != 0;
-        if (l3 && !l3Prev) {
-            crouched = !crouched;
-            logf("crouch %s", crouched ? "fixed" : "released");
-        }
-        l3Prev = l3;
-        pad->buttons &= ~uint16_t(0x0040);
-        if (crouched) pad->buttons |= 0x0200;
-    }
-
     // Wall hug on one button (the game: click LS).
     if (c.wallButton != "none") {
         const uint16_t wb = c.wallButton == "y" ? 0x8000 : c.wallButton == "back" ? 0x0020 : c.wallButton == "rs" ? 0x0080 : 0;
@@ -1871,8 +1897,8 @@ void filterPad(TzPad* pad) {
                 longFired = true;
                 if (inPeek) { r3From = now; r3Until = now + 200; logf("[peek] long press: R3 to leave (state %u)", st); }
                 else if (st == 16) { l3Until = now + 80; r3From = now + 200; r3Until = now + 420; logf("[peek] long press in the wall hug: L3 to leave it, then R3"); }
-                else if (st == 0) { r3From = now; r3Until = now + 220; logf("[peek] long press: R3 (state 0)"); }
-                else logf("[peek] long press ignored: state %u (the peek needs state 0)", st);
+                else if (st == 0 || st == 6 || st == 7) { r3From = now; r3Until = now + 220; logf("[peek] long press: R3 (state %u)", st); }   // standing (0) or crouched (6/7): the v42 log peeked from 6
+                else logf("[peek] long press ignored: state %u (the peek needs state 0, 6 or 7)", st);
             }
             if (!yDown && yDownAt) {
                 if (!longFired) {

@@ -70,7 +70,7 @@ Written without the game disc, so it was only syntax-checked. Things to verify f
   free again for aiming items (shurikens...) in first person. The hook keeps the third-person view.
   Double taps do nothing while you aim in first person. Existing `combat.ini` files keep `hook_button = r3`
   until you edit the line.
-- `crouch_toggle = true`: L3 toggles a fixed crouch (RB is held for you) until L3 is pressed again.
+- (`crouch_toggle` was removed in v43: L3 is the game's own again.)
   The wall hug that was on L3 is lost.
 - The hook marker now sits on the hook point on the screen. It needs a few seconds of running to learn the
   camera's side (like `air_control`); until then it stays above the middle of the screen.
@@ -307,15 +307,26 @@ animations), which is why the log is needed.
 - The wall's normal comes from the point search (`hookFan`): after the point is chosen, one more hit 1.5 degrees to the side and one 1.5
   degrees lower make a plane with it (new API field `hookNormal`, toward the player; 0 when either ray misses).
 
-## v38: door peek on the wall-hug button
+## v41 (part 1): door peek on the wall-hug button (first try)
 - Holding the wall-hug button (Y) for `door_peek_ms` (350) also taps R3 once: the game's own R3 looks through a door gap when a door is in
   front. The plugin does not know where doors are, the game decides. Without a door R3 opens the first-person view (press R3 to leave).
 - Every R3 press (real or tapped) is logged for 2.5 s: `[peek] state N motion M kind K firstPerson F pos`. With one log of a real peek at a
   door the plugin can tell a peek from a plain aim (state/motion) and only tap R3 at doors.
 
 
-## v41: the door peek only on the wall-hug button
+## v41 (part 2): the door peek only on the wall-hug button
 - From the v39 log: R3 at a door while standing (state 0) walks to the door and peeks (state 45, motion 518, kind 13; R3 again = motion 522,
   back to state 2/0); in the wall hug (state 16) R3 does nothing. The v39 tap never fired because the hug is a toggle: nobody held Y.
 - Now (`door_peek_ms` = 300): a short press of Y = wall hug (an L3 click on release); held 300 ms = R3 for the game (if hugging, L3
   first to leave the hug, then R3 200 ms later); a press while peeking leaves it. The real R3 is not touched. `door_peek_ms = 0` restores the old behaviour. Everything is logged as `[peek]`.
+
+## v41 (part 3): aim as an over-the-shoulder zoom, no fixed crouch
+- The first-person aim view (eye at the head, any state except the door peek 45) is shown from behind and beside the head instead
+  (`aim_shoulder*`), gliding in from the last follow camera over 0.25 s. Only the displayed camera changes; the direction is the game's. The
+  macro hook (lb2) still hides its aim view as before. Log: `[aim] over-the-shoulder zoom on`.
+- L3 no longer toggles a fixed crouch (`crouch_toggle` is ignored): L3 is the game's own again.
+
+## v41 (part 4): the peek also from the crouch
+- The v42 log: at the second door the real R3 peeked from state 6 (crouched: 6 -> 45, motion 517/521), and the long press was ignored
+  there ("the peek needs state 0"): the long press now also runs in states 6 and 7. Away from a door the long press opens the first-person
+  view (log: firstPerson 1), as an R3 does.
