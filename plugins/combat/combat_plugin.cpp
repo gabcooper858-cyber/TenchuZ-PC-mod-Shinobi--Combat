@@ -123,6 +123,8 @@ struct Config {
     bool hideAimView = true;     // during the one-button hook the camera stays in third person (no first-person flash)
     bool disableR3 = false;      // swallow R3 (the first-person view; it also blocks aiming the hook)
     // Over-the-shoulder camera
+    bool aimWalk = true;             // in the aim view the left stick walks slowly (the game keeps the character still there)
+    float aimWalkSpeed = 110.0f;     // units per second at full stick
     bool aimShoulder = true;         // first-person aim (hold Y with no door / R3) shows an over-the-shoulder zoom instead; the aim stays
     float aimDistance = 150.0f;      // the zoom camera sits this far behind the head ...
     float aimOffset = 45.0f;         // ... this far to the side (sign of camera_shoulder_offset) ...
@@ -241,6 +243,9 @@ hook_button = lb2
 ; The first-person aim view is replaced by an over-the-shoulder zoom (the camera glides back and to the side of the head, the aim direction
 ; is the same). The door peek keeps its own camera. aim_shoulder_distance / _offset / _height tune it; the side follows camera_shoulder_offset.
 aim_shoulder = true
+; While aiming the left stick walks slowly (aim_walk_speed units/s at full stick) and is not sent to the game; the right stick is untouched.
+aim_walk = true
+aim_walk_speed = 110
 aim_shoulder_distance = 150
 aim_shoulder_offset = 45
 aim_shoulder_height = 12
@@ -368,6 +373,8 @@ void load() {
         else if (key == "landing_stagger_height") c.landingStaggerHeight = parseFloat(value, c.landingStaggerHeight);
         else if (key == "grapple_speed") c.grappleSpeed = parseFloat(value, c.grappleSpeed);
         else if (key == "grapple_range") c.grappleRange = parseFloat(value, c.grappleRange);
+        else if (key == "aim_walk") c.aimWalk = parseBool(value, c.aimWalk);
+        else if (key == "aim_walk_speed") c.aimWalkSpeed = std::clamp(parseFloat(value, c.aimWalkSpeed), 0.0f, 400.0f);
         else if (key == "aim_shoulder") c.aimShoulder = parseBool(value, c.aimShoulder);
         else if (key == "aim_shoulder_distance") c.aimDistance = std::clamp(parseFloat(value, c.aimDistance), 0.0f, 400.0f);
         else if (key == "aim_shoulder_offset") c.aimOffset = std::clamp(parseFloat(value, c.aimOffset), 0.0f, 150.0f);
@@ -624,6 +631,8 @@ void noteInput(uint8_t leftTrigger) {
 float g_stickX = 0.0f, g_stickY = 0.0f;   // left stick, -1..1 (up = +Y), as the game sees it
 std::atomic<bool> g_pullActive{false};
 std::atomic<bool> g_hookBtnHeld{false};
+std::atomic<int64_t> g_aimAt{0};  // the last frame the over-the-shoulder aim camera was shown
+float g_aimForward[2] = {0.0f, 1.0f};  // its heading on the ground
 float g_camForward[2] = {0.0f, 1.0f};     // camera forward on the ground plane
 double g_mapScore = 0.0;                  // > 0: right = (fz, -fx); < 0: right = (-fz, fx)
 float g_lastPos[2] = {0.0f, 0.0f};
@@ -828,6 +837,21 @@ void applyFrame() {
     const uint32_t p = player();
     if (!p) return;
     if (!g_pullActive.load()) steer(p, c, dt);
+    if (c.aimWalk && !g_pullActive.load() && nowMs() - g_aimAt.load() < 150 && load32(p + 0x1220) != 45 && dt > 0.0) {   // slow walk while aiming
+        const float sx = g_stickX, sy = g_stickY, mag = std::min(1.0f, std::sqrt(sx * sx + sy * sy));
+        if (mag > 0.15f) {
+            const float fx = g_aimForward[0], fz = g_aimForward[1], rx = fz, rz = -fx;
+            const float wx = fx * sy + rx * sx, wz = fz * sy + rz * sx, wl = std::sqrt(wx * wx + wz * wz);
+            if (wl > 0.01f) {
+                const float step = c.aimWalkSpeed * mag * float(dt) / wl;
+                const float nx = loadFloat(p + 0x70) + wx * step, nz = loadFloat(p + 0x78) + wz * step;
+                storeFloat(p + 0x70, nx); storeFloat(p + 0x78, nz);
+                storeFloat(p + 0xD80, nx); storeFloat(p + 0xD88, nz);
+                static int64_t lastLog = 0;
+                if (nowMs() - lastLog > 2000) { lastLog = nowMs(); logf("[aim] walking while aiming: %.0f units/s, state %u", c.aimWalkSpeed * mag, load32(p + 0x1220)); }
+            }
+        }
+    }
     float gauge = loadFloat(p + kGauge);
     g_playerGaugeBefore = gauge;
     // Posture recovers while you are not holding guard (the game's own recovery stays).
@@ -950,13 +974,26 @@ void adjustCamera(float* eye, float* target) {
         // Not a follow camera. A first-person aim view (eye at the head, not the door peek) becomes an over-the-shoulder zoom.
         static int64_t zoomT0 = 0;
         const float headDist = std::sqrt((eye[0] - position[0]) * (eye[0] - position[0]) + (eye[1] - position[1]) * (eye[1] - position[1]) + (eye[2] - position[2]) * (eye[2] - position[2]));
-        const bool aim = c.aimShoulder && load32(p + 0x1220) != 45 && headDist < 170.0f && away > 1.0f && g_haveThirdPerson;
-        if (!aim) { zoomT0 = 0; return; }
+        const bool aim = c.aimShoulder && load32(p + 0x1220) != 45 && headDist < 260.0f && away > 0.001f && g_haveThirdPerson;
+        if (!aim) {
+            zoomT0 = 0;
+            static int64_t lastNote = 0;
+            if (c.aimShoulder && headDist < 600.0f && load32(p + 0x1220) != 45 && nowMs() - lastNote > 1500) {
+                lastNote = nowMs();
+                logf("[aim] zoom not shown: state %u head distance %.0f, eye-target %.3f, third-person camera known %d", load32(p + 0x1220), headDist, away, g_haveThirdPerson ? 1 : 0);
+            }
+            return;
+        }
         const int64_t now = nowMs();
         if (!zoomT0) zoomT0 = now;
         const float k = std::clamp(float(now - zoomT0) / 250.0f, 0.0f, 1.0f), blend = k * k * (3.0f - 2.0f * k);
         float fw[3] = {target[0] - eye[0], target[1] - eye[1], target[2] - eye[2]};
         for (float& v : fw) v /= away;
+        g_aimAt.store(nowMs());
+        {
+            const float fl = std::sqrt(fw[0] * fw[0] + fw[2] * fw[2]);
+            if (fl > 0.05f) { g_aimForward[0] = fw[0] / fl; g_aimForward[1] = fw[2] / fl; }
+        }
         float rt[3] = {fw[2], 0.0f, -fw[0]};
         const float flat2 = std::sqrt(rt[0] * rt[0] + rt[2] * rt[2]);
         if (flat2 < 0.05f) return;
@@ -1865,6 +1902,7 @@ void filterPad(TzPad* pad) {
     g_stickX = std::clamp(pad->leftX / 32767.0f, -1.0f, 1.0f);
     g_stickY = std::clamp(pad->leftY / 32767.0f, -1.0f, 1.0f);
     g_rawButtons = pad->buttons;
+    if (c.aimWalk && nowMs() - g_aimAt.load() < 150) { pad->leftX = 0; pad->leftY = 0; }   // the aim view: the left stick walks (applyFrame), the game does not see it
     const bool r3Hook = hookButtonBit(c.hookButton) == 0x0080;
     if (c.disableR3 && !r3Hook) pad->buttons &= ~uint16_t(0x0080);
 

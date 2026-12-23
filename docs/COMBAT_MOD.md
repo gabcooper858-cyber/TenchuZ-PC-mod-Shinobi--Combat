@@ -330,3 +330,12 @@ animations), which is why the log is needed.
 - The v42 log: at the second door the real R3 peeked from state 6 (crouched: 6 -> 45, motion 517/521), and the long press was ignored
   there ("the peek needs state 0"): the long press now also runs in states 6 and 7. Away from a door the long press opens the first-person
   view (log: firstPerson 1), as an R3 does.
+
+## v42: the shoulder zoom without a stick, and a slow walk while aiming
+- The zoom showed only while the left stick moved: the test `eye-target distance > 1.0` is false when the game's aim camera has a unit
+  distance and still (it passes only when the view moves). Now `> 0.001`, the head distance limit is 260, and when the zoom is not shown the
+  log says why (`[aim] zoom not shown: state .. head distance .. eye-target ..`).
+- `aim_walk` (true), `aim_walk_speed` (110 units/s at full stick): in the aim view (the shoulder zoom on) the left stick walks the character
+  along the aim direction (forward/strafe) by writing x/z of the position (+0x70/+0x78 and the copy at +0xD80/+0xD88). The stick is zeroed
+  for the game meanwhile (the right stick is untouched). No collision: it is slow, but walls are not checked yet. No walking animation.
+  Log: `[aim] walking while aiming`.
