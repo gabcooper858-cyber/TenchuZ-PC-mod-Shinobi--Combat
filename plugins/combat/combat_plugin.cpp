@@ -974,7 +974,8 @@ void adjustCamera(float* eye, float* target) {
         // Not a follow camera. A first-person aim view (eye at the head, not the door peek) becomes an over-the-shoulder zoom.
         static int64_t zoomT0 = 0;
         const float headDist = std::sqrt((eye[0] - position[0]) * (eye[0] - position[0]) + (eye[1] - position[1]) * (eye[1] - position[1]) + (eye[2] - position[2]) * (eye[2] - position[2]));
-        const bool aim = c.aimShoulder && load32(p + 0x1220) != 45 && headDist < 260.0f && away > 0.001f && g_haveThirdPerson;
+        const uint32_t ps = load32(p + 0x1220);
+        const bool aim = c.aimShoulder && (ps == 0 || ps == 6 || ps == 7) && !g_pullActive.load() && headDist < 260.0f && away > 0.001f && g_haveThirdPerson;
         if (!aim) {
             zoomT0 = 0;
             static int64_t lastNote = 0;
@@ -1469,7 +1470,7 @@ void nativeFrame(uint32_t pl, double dt) {
     if (g_pull.nativeAir) {   // from the air: has the game kept the zip and moved the player? if not, the plugin's own pull
         const float mx = loadFloat(pl + 0x70) - g_pull.nativeStart[0], my = loadFloat(pl + 0x74) - g_pull.nativeStart[1], mz = loadFloat(pl + 0x78) - g_pull.nativeStart[2];
         const float moved = std::sqrt(mx * mx + my * my + mz * mz);
-        if (st == 35 && moved > 100.0f && !g_pull.airAccepted) {
+        if (((st == 35 && moved > 100.0f) || st == 32) && !g_pull.airAccepted) {
             g_pull.airAccepted = true;
             logf("[hook-native] the game's zip works from the air: moved %.0f units in %.2f s", moved, g_pull.nativeT);
         }

@@ -339,3 +339,9 @@ animations), which is why the log is needed.
   along the aim direction (forward/strafe) by writing x/z of the position (+0x70/+0x78 and the copy at +0xD80/+0xD88). The stick is zeroed
   for the game meanwhile (the right stick is untouched). No collision: it is slow, but walls are not checked yet. No walking animation.
   Log: `[aim] walking while aiming`.
+
+## v43: the aim zoom and the aim walk only where the game really aims
+- The v42 log: `[aim] walking while aiming` ran in states 160, 123, 36, 9, 5 and 2 (after hooks, hanging, odd camera states). The relaxed
+  camera test of v42 took every non-follow camera near the head for the aim view, so the zoom was applied there and the left stick was zeroed
+  for the game, which is a character that does not answer. Now the aim view needs state 0, 6 or 7 and no pull running.
+- The air zip that ends in the hang state (32) before it has moved 100 units (a point that is close) counts as accepted, not "refused".
