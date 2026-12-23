@@ -179,6 +179,12 @@ bool hookPathCheck() {
         if (p.hookAssist && (p.hookAssist() & 2)) return true;
     return false;
 }
+int hookRules(float* maxNormalY, uint32_t* attrs, int max) {
+    *maxNormalY = 1.0f;
+    for (const auto& p : all())
+        if (p.hookRules) return p.hookRules(maxNormalY, attrs, max);
+    return 0;
+}
 float motionSeconds(int motion) { return motioninfo::seconds(motion); }
 void adjustCamera(float* eye, float* target) {
     for (const auto& p : all())

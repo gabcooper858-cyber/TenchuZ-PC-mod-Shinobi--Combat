@@ -18,6 +18,7 @@
 #include <cctype>
 #include <cstdio>
 #include <cstdlib>
+#include <vector>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
@@ -103,7 +104,10 @@ struct Config {
     bool hookAirMomentum = true;    // air: the pull starts from the current speed and curves toward the point
     int hookMotionPullAir = 284;     // pull animation when the hook was thrown from the air (the game's flagged variant)
     float hookRopeSpeed = 4000.0f;   // ground: the throw lasts until the hook has reached the point at this speed (units/s)
-    bool hookCoast = true;           // after arriving the player is handed over in a short hop (the game's gravity), not dropped
+    float hookMaxNormalY = 0.5f;     // the hook point's surface must be a wall: |normal.y| above this (ceilings, floors, roof tops) is refused; 1 = off
+    std::vector<uint32_t> hookRejectAttrs;  // surface attribute words (bits) whose points are refused (trees, ...); see [hook-surface] in the log
+    bool hookFling = false;          // button held when the hook ends: fling off along the stick (removed by default in v44)
+    bool hookCoast = false;          // (default off in v44)           // after arriving the player is handed over in a short hop (the game's gravity), not dropped
     bool hookCoastAir = false;       // ... the same after a pull that started in the air (false: it stays where it arrived)
     float hookCoastForward = 220.0f; // ... forward speed of that hop (toward the wall/ledge)
     float hookCoastUp = 260.0f;      // ... and upward speed
@@ -296,7 +300,14 @@ hook_motion_pull_air = 284
 hook_rope_speed = 4000
 ; After arriving you are handed over in a hop (units/s forward and up; the game's own gravity pulls you down), and the fling
 ; (button held) is a jump with these speeds. hook_face = the character always faces where it is going.
-hook_coast = true
+hook_coast = false
+; Throw off after the hook (hold the button / short hop on arrival): removed in v44, set true to get it back.
+hook_fling = false
+; The hook marker only accepts walls: a surface whose normal points up or down by more than this (ceiling, floor, a roof's top) is refused.
+hook_max_normal_y = 0.5
+; Surface attributes (hex bits, comma separated) to refuse. The log lists each surface attribute the marker meets as
+; [hook-surface] attribute 0x... at (x, y, z): find the attribute of a tree or of the start area there and list it here.
+hook_reject_attr =
 ; In the air the hop at the arrival made the character flick up and slide off; false keeps it at the point instead.
 hook_coast_air = false
 hook_coast_forward = 220
@@ -403,6 +414,17 @@ void load() {
         else if (key == "hook_air_momentum") c.hookAirMomentum = parseBool(value, c.hookAirMomentum);
         else if (key == "hook_motion_pull_air") c.hookMotionPullAir = int(parseFloat(value, float(c.hookMotionPullAir)));
         else if (key == "hook_rope_speed") c.hookRopeSpeed = std::clamp(parseFloat(value, c.hookRopeSpeed), 800.0f, 12000.0f);
+        else if (key == "hook_max_normal_y") c.hookMaxNormalY = std::clamp(parseFloat(value, c.hookMaxNormalY), 0.0f, 1.0f);
+        else if (key == "hook_reject_attr") {
+            c.hookRejectAttrs.clear();
+            std::string tok;
+            for (size_t i = 0; i <= value.size(); ++i) {
+                if (i == value.size() || value[i] == ',' || value[i] == ' ') {
+                    if (!tok.empty()) { c.hookRejectAttrs.push_back(uint32_t(std::strtoul(tok.c_str(), nullptr, 0))); tok.clear(); }
+                } else tok += value[i];
+            }
+        }
+        else if (key == "hook_fling") c.hookFling = parseBool(value, c.hookFling);
         else if (key == "hook_coast") c.hookCoast = parseBool(value, c.hookCoast);
         else if (key == "hook_coast_air") c.hookCoastAir = parseBool(value, c.hookCoastAir);
         else if (key == "hook_coast_forward") c.hookCoastForward = std::clamp(parseFloat(value, c.hookCoastForward), 0.0f, 1200.0f);
@@ -1541,7 +1563,7 @@ void nativeFrame(uint32_t pl, double dt) {
         return;
     }
     if (st != 34 && st != 35) {
-        const bool held = g_hookBtnHeld.load();
+        const bool held = g_hookBtnHeld.load() && config().hookFling;
         endNative("done");
         if (held) {   // the button still held when the zip ends: fling off like with the own pull
             const uint32_t p2 = player();
@@ -1705,7 +1727,7 @@ void pullFrame() {
         holdMotion(g_pull.fromAir ? c.hookMotionPullAir : c.hookMotionPull);
         for (int i = 0; i < 3; ++i) pos[i] = g_pull.to[i];
         // The button still held: fling off to the side the stick (or the camera) points to.
-        if (g_hookBtnHeld.load() && t >= 0.06) {
+        if (c.hookFling && g_hookBtnHeld.load() && t >= 0.06) {
             float lx = g_stickX, ly = g_stickY;
             if (std::sqrt(lx * lx + ly * ly) < 0.3f) { lx = 0.0f; ly = 1.0f; }
             const float fx = g_camForward[0], fz = g_camForward[1];
@@ -1895,6 +1917,14 @@ int rightSign() {
     if (g_mapScore < -200.0) return -1;
     return 0;
 }
+int hookRules(float* maxNormalY, uint32_t* attrs, int max) {
+    const Config& c = config();
+    if (!c.enabled) { *maxNormalY = 1.0f; return 0; }
+    *maxNormalY = c.hookMaxNormalY;
+    int n = 0;
+    for (uint32_t a : c.hookRejectAttrs) if (n < max) attrs[n++] = a;
+    return n;
+}
 int hookAssist() { return config().enabled && config().hookAssist ? (1 | (config().hookPathCheck ? 2 : 0)) : 0; }  // bit 1: path check
 
 uint16_t g_rawButtons = 0;  // the pad as the game's player pressed it, before this filter changed it
@@ -2062,6 +2092,7 @@ TZ_EXPORT int TzPluginInit(const TzPluginApi* api, TzPluginHooks* hooks) {
     hooks->adjustCamera = &adjustCamera;
     hooks->filterPad = &filterPad;
     hooks->hookAssist = &hookAssist;
+    hooks->hookRules = &hookRules;
     hooks->rightSign = &rightSign;
     hooks->hookPhase = &hookPhaseNow;
     hooks->postureHud = &postureHud;

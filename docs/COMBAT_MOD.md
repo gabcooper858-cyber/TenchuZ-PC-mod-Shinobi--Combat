@@ -345,3 +345,14 @@ animations), which is why the log is needed.
   camera test of v42 took every non-follow camera near the head for the aim view, so the zoom was applied there and the left stick was zeroed
   for the game, which is a character that does not answer. Now the aim view needs state 0, 6 or 7 and no pull running.
 - The air zip that ends in the hang state (32) before it has moved 100 units (a point that is close) counts as accepted, not "refused".
+
+## v44: no throw-off after the hook, and a hook marker that only takes walls
+- `hook_fling` (false) and `hook_coast` (false by default now): no fling when the button is held at the end of the hook, no hop on arrival;
+  the character stays where the zip leaves it.
+- The hook marker refuses ceilings, floors and the tops of roofs: the game's ray cast result buffer has the surface's normal (+0x60..+0x68)
+  and attribute word (+0x24); the host keeps them from the verdict's own ray and `hook_max_normal_y` (0.5) refuses a point whose normal
+  points up or down more than that. New plugin hook `hookRules` (maxNormalY and a list of attribute bits to refuse).
+- Trees and the start area: their surface attribute is not known. Each new attribute the marker meets is logged once as
+  `[hook-surface] attribute 0x... normal (..) at (x, y, z)`; with the position of a tree or of the start area in the log, put that
+  attribute (hex) in `hook_reject_attr = 0x..., 0x...` and those surfaces are refused (a point is refused when its attribute has any of the bits).
+- Rebuild note: native_overrides.cpp changed (the ray override), so delete `%APPDATA%\TenchuZRecomp\tenchu_game.dll`.

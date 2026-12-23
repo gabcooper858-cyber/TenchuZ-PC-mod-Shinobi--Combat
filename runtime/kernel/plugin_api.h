@@ -88,6 +88,9 @@ typedef struct TzPluginHooks {
     // Enemies whose posture bar should be drawn above their heads (world position of the head, fill 0..1, base life).
     // Returns how many entries were written (at most max). (Added in a later release.)
     int (*postureEnemies)(TzPostureEnemy* out, int max);
+    // Rules for the hook marker's points (added in v44): *maxNormalY = a surface whose unit normal has |y| above it is refused (1 = no
+    // limit); up to max surface attribute words are written to attrs, a point on a surface with any of those bits is refused. Returns how many.
+    int (*hookRules)(float* maxNormalY, uint32_t* attrs, int max);
 } TzPluginHooks;
 
 #ifdef __cplusplus

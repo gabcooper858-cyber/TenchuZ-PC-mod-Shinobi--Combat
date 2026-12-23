@@ -276,6 +276,10 @@ void storeVec3(uint32_t address, const float v[3]) {
 }
 
 // Runs the verdict (original) on the fan. Returns the context of the first success, else of the plain call.
+// The result of the last scene ray cast made by the hook verdict (captured by the override of sub_823DC650): the surface attribute word
+// (+0x24) and the surface unit normal (+0x60..+0x68) of the hit. Used to refuse ceilings/floors and listed attributes.
+struct VerdictRay { bool valid = false; uint32_t attr = 0; float normal[3] = {0, 0, 0}; float hit[3] = {0, 0, 0}; };
+VerdictRay g_lastRay;
 // The wall's normal at the point the last probe chose (two more hits around it give a plane); valid only if both extra rays hit.
 float g_fanNormal[3] = {0, 0, 0};
 bool g_fanNormalOk = false;
@@ -300,6 +304,29 @@ bool hookFan(PPCContext& ctx, uint8_t* base, uint32_t player, PPCFunc* verdict, 
     const float horizontal = std::sqrt(dx * dx + dz * dz);
     const float length = std::sqrt(horizontal * horizontal + dy * dy);
     if (length < 1.0f) return false;
+    // The plugin's rules for hook points: a wall only (the surface normal is not up or down), and no listed surface attributes.
+    float maxNormalY = 1.0f;
+    uint32_t rejectAttrs[16];
+    const int rejectCount = plugins::hookRules(&maxNormalY, rejectAttrs, 16);
+    static int s_rejHoriz = 0, s_rejAttr = 0, s_seenAttrs = 0;
+    static uint32_t s_seen[48];
+    auto surfaceBad = [&]() -> bool {   // the verdict just accepted a point: is its surface one to refuse?
+        const VerdictRay& r = g_lastRay;
+        if (!r.valid) return false;
+        const float nl = std::sqrt(r.normal[0] * r.normal[0] + r.normal[1] * r.normal[1] + r.normal[2] * r.normal[2]);
+        const bool normalOk = nl > 0.8f && nl < 1.2f;
+        if (normalOk && maxNormalY < 1.0f && std::fabs(r.normal[1]) / nl > maxNormalY) { ++s_rejHoriz; return true; }
+        for (int i = 0; i < rejectCount; ++i)
+            if (r.attr & rejectAttrs[i]) { ++s_rejAttr; return true; }
+        bool seen = false;
+        for (int i = 0; i < s_seenAttrs; ++i) seen = seen || s_seen[i] == r.attr;
+        if (!seen && s_seenAttrs < 48) {
+            s_seen[s_seenAttrs++] = r.attr;
+            logf("[hook-surface] attribute 0x%X normal (%.2f, %.2f, %.2f) at (%.0f, %.0f, %.0f); refused so far: %d horizontal, %d by attribute", r.attr,
+                 normalOk ? r.normal[0] / nl : 0.0f, normalOk ? r.normal[1] / nl : 0.0f, normalOk ? r.normal[2] / nl : 0.0f, r.hit[0], r.hit[1], r.hit[2], s_rejHoriz, s_rejAttr);
+        }
+        return false;
+    };
     const float yaw0 = std::atan2(dx, dz);
     const float pitch0 = std::atan2(dy, horizontal);
     constexpr float kDeg = 3.14159265f / 180.0f;
@@ -386,8 +413,10 @@ bool hookFan(PPCContext& ctx, uint8_t* base, uint32_t player, PPCFunc* verdict, 
                 storeVec3(targetAddr, t);
                 PPCContext trial = ctx;
                 trial.r3.u64 = player;
+                g_lastRay.valid = false;
                 verdict(trial, base);
                 if (int32_t(trial.r3.u32) > 0) {
+                    if (surfaceBad()) continue;   // a ceiling, a floor, a roof's top or a listed surface: not a hook point
                     int path = 1;
                     if (pathCheck && checks < 16) {
                         ++checks;
@@ -439,8 +468,10 @@ bool hookFan(PPCContext& ctx, uint8_t* base, uint32_t player, PPCFunc* verdict, 
             storeVec3(targetAddr, t);
             PPCContext trial = ctx;
             trial.r3.u64 = player;
+            g_lastRay.valid = false;
             verdict(trial, base);
             if (int32_t(trial.r3.u32) <= 0) continue;
+            if (surfaceBad()) continue;
             const float np[3] = {loadFloat(player + 4416), loadFloat(player + 4420), loadFloat(player + 4424)};
             const float ex = np[0] - top[0], ey = np[1] - top[1], ez = np[2] - top[2];
             if (np[1] > top[1] + 1.0f && std::sqrt(ex * ex + ey * ey + ez * ez) < 150.0f) {
@@ -527,7 +558,19 @@ namespace {
 std::atomic<int> g_rayLogs{0};
 }  // namespace
 
+static void rayStudy(PPCContext& ctx, uint8_t* base);
 TZ_OVERRIDE(823DC650) {
+    const uint32_t caller = uint32_t(ctx.lr);
+    const uint32_t out = ctx.r3.u32;
+    rayStudy(ctx, base);
+    if (out && caller >= 0x82363860 && caller < 0x82363A38 && (ctx.r3.u32 & 0xFF)) {   // the hook verdict's own ray: keep what it hit
+        g_lastRay.valid = true;
+        g_lastRay.attr = load32(out + 0x24);
+        for (int i = 0; i < 3; ++i) { g_lastRay.normal[i] = loadFloat(out + 0x60 + 4 * i); g_lastRay.hit[i] = loadFloat(out + 4 * i); }
+    }
+}
+
+static void rayStudy(PPCContext& ctx, uint8_t* base) {
     const int logged = g_rayLogs.load(std::memory_order_relaxed);
     if (logged >= 60) { __imp__sub_823DC650(ctx, base); return; }
     const uint32_t caller = uint32_t(ctx.lr);
