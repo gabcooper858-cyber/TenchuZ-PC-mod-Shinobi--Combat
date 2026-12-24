@@ -833,10 +833,8 @@ void drawPostureBars() {
 
 // Lock-on: a small white dot on the locked target.
 void drawLockDot() {
-    float w[3];
-    if (!tz::plugins::lockDot(w)) return;
     float tx = 0, ty = 0;
-    if (!tz::plugins::projectWorldPoint(w, tx, ty)) return;
+    if (!tz::plugins::lockDotScreen(tx, ty)) return;
     const ImGuiIO& io = ImGui::GetIO();
     const float k = io.DisplaySize.y * 0.5f / 0.4452869f;
     const float cx = io.DisplaySize.x * 0.5f + tx * k, cy = io.DisplaySize.y * 0.5f - ty * k;

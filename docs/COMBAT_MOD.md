@@ -383,3 +383,9 @@ animations), which is why the log is needed.
   `stun_max_ms` (450): those states end after that long; `guard_hit_ms` (250): the reaction to a blocked hit (state 4). Logs `[guard]`, `[stun]`.
 - `lock_dot`: a white dot on the locked target (the game's target field when learned, otherwise the plugin's own), at chest height.
 - Rebuild note: native_overrides.cpp / plugins / overlay changed, so delete `%APPDATA%\TenchuZRecomp\tenchu_game.dll`.
+
+## v48
+
+- **Pulo alto (LT + A)**: `guard_fast` agora vem desligado (ele forçava o estado de guarda no instante do LT e engolia o A); `block_delay_ms` 110. A janela do perry conta a partir do estado de guarda (`deflect_from_guard`), então o atraso não come o perry. `guard_cancel_stun` e os limites de atordoamento continuam.
+- **Bolinha do lock-on**: posição do alvo e câmera lidas no mesmo instante, na thread do jogo (`lockDotScreen`), sem defasagem. Altura em `lock_dot_height` (115).
+- **Retícula**: `hook_reject_attr` aceita `valor` exato ou `valor/máscara`; padrão `0x500/0xFFFFFF00` (classe 0x5xx: paredes da área inicial). Continue usando o botão Back para reportar pontos errados.

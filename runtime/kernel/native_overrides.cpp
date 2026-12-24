@@ -308,8 +308,8 @@ bool hookFan(PPCContext& ctx, uint8_t* base, uint32_t player, PPCFunc* verdict, 
     if (length < 1.0f) return false;
     // The plugin's rules for hook points: a wall only (the surface normal is not up or down), and no listed surface attributes.
     float maxNormalY = 1.0f;
-    uint32_t rejectAttrs[16];
-    const int rejectCount = plugins::hookRules(&maxNormalY, rejectAttrs, 16);
+    uint32_t rejectAttrs[32];
+    const int rejectCount = plugins::hookRules(&maxNormalY, rejectAttrs, 32);   // (mask, value) pairs
     static int s_rejHoriz = 0, s_rejAttr = 0, s_seenAttrs = 0;
     static uint32_t s_seen[48];
     auto surfaceBad = [&]() -> bool {   // the verdict just accepted a point: is its surface one to refuse?
@@ -318,8 +318,8 @@ bool hookFan(PPCContext& ctx, uint8_t* base, uint32_t player, PPCFunc* verdict, 
         const float nl = std::sqrt(r.normal[0] * r.normal[0] + r.normal[1] * r.normal[1] + r.normal[2] * r.normal[2]);
         const bool normalOk = nl > 0.8f && nl < 1.2f;
         if (normalOk && maxNormalY < 1.0f && std::fabs(r.normal[1]) / nl > maxNormalY) { ++s_rejHoriz; return true; }
-        for (int i = 0; i < rejectCount; ++i)
-            if (rejectAttrs[i] && (r.attr & rejectAttrs[i]) == rejectAttrs[i]) { ++s_rejAttr; return true; }   // all the bits of an entry
+        for (int i = 0; i + 1 < rejectCount; i += 2)
+            if (rejectAttrs[i] && (r.attr & rejectAttrs[i]) == rejectAttrs[i + 1]) { ++s_rejAttr; return true; }   // masked value
         bool seen = false;
         for (int i = 0; i < s_seenAttrs; ++i) seen = seen || s_seen[i] == r.attr;
         if (!seen && s_seenAttrs < 48) {
@@ -641,6 +641,9 @@ TZ_OVERRIDE(82363860) {
 
 // Where the hook point is on the screen, as view-space x/z and y/z. false when the camera's handedness is not
 // known yet (the plugin learns it from the real movement) or the point is behind the camera.
+static std::atomic<float> g_dotTx{0}, g_dotTy{0};
+static std::atomic<int64_t> g_dotAt{0};
+static int64_t g_frameCounter() { return int64_t(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count()); }
 static bool projectHookPoint(const float* point, float& tx, float& ty) {
     const int sign = plugins::rightSign();
     if (sign == 0 || !g_haveShownCamera) return false;
@@ -708,6 +711,13 @@ int probedHookSurface(uint32_t* attr, float* normal3, float* hit3) {
     return 1;
 }
 bool projectWorldPoint(const float* point, float& tx, float& ty) { return projectHookPoint(point, tx, ty); }
+// The lock-on dot as view-space tangents, worked out on the game's thread with the camera of that same frame (fresh for 150 ms).
+bool lockDotScreen(float& tx, float& ty) {
+    const int64_t at = g_dotAt.load();
+    if (!at || g_frameCounter() - at > 150) return false;
+    tx = g_dotTx.load(); ty = g_dotTy.load();
+    return true;
+}
 }  // namespace tz::plugins
 
 // Once per frame (from the camera copy): is a hook point available? Drives the on-screen marker. The search runs every
@@ -818,6 +828,11 @@ TZ_OVERRIDE(823E1328) {
             }
             std::memcpy(g_shownCamera, shown, sizeof(shown));
             g_haveShownCamera = true;
+            {   // The lock-on dot: the target and the camera read at the same moment, on the game's thread, so the dot does not lag.
+                float w[3], tx = 0, ty = 0;
+                if (plugins::lockDot(w) && projectHookPoint(w, tx, ty)) { g_dotTx.store(tx); g_dotTy.store(ty); g_dotAt.store(g_frameCounter()); }
+                else g_dotAt.store(0);
+            }
             hookAssistProbe(ctx, base);
             {   // A motion the plugin asked for: the game's own animation call, made on the game's thread.
                 const int newState = g_stateRequest.exchange(-1);

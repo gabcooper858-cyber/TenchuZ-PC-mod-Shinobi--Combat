@@ -70,9 +70,10 @@ struct Config {
     float wideGuard = 0.4f;             // while guarding, hits that get past the block do this much less damage
     bool lockSwitch = true;             // flick the right stick while locked on (RT) to change target
     bool postureSystem = false;         // the posture system (enemy posture, its break, the bars): removed in v47
+    float lockDotHeight = 115.0f;       // dot height above the target's feet
     bool lockDot = true;                // a white dot on the locked target
     bool deflectFromGuard = true;       // the deflect window counts from the guard state (not from the LT press)
-    bool guardFast = true;              // LT pressed standing or running: the guard state at once, not ~100 ms later
+    bool guardFast = false;              // LT pressed standing or running: the guard state at once, not ~100 ms later
     bool guardCancelStun = true;        // LT pressed in the stagger after a hit: the guard
     int stunMaxMs = 450;                // the stagger states below end after this long
     int guardHitMs = 250;               // the reaction to a blocked hit (state 4) ends after this long
@@ -98,7 +99,7 @@ struct Config {
     float grappleRange = 1.5f;   // reach (aiming ray and hit distance)
     // Inputs
     bool lockOnLatch = false;    // tap RT to lock on, tap again to release (instead of holding)
-    int blockDelayMs = 90;       // LT must be held this long before the block starts (keeps LT + A, the long jump)
+    int blockDelayMs = 110;       // LT must be held this long before the block starts (keeps LT + A, the long jump)
     bool blockOnLt = true;       // LT alone blocks (the game wants LT + X)
     std::string rollButton = "none";  // one button for the roll (the game wants RB + A): y, back, ls, rs, none
     int rollMs = 170;
@@ -250,7 +251,7 @@ lock_on_latch = false
 ; window start the moment you block.
 block_on_lt = true
 ; The block starts only after LT has been held this long, so LT + A (long jump) still works.
-block_delay_ms = 90
+block_delay_ms = 110
 ; One button for the roll (the game wants RB + A, plus the left stick for the direction):
 ; y (replaces "recenter camera"), back, ls, rs, or none. The stick still picks the direction.
 roll_button = none
@@ -345,7 +346,7 @@ lock_dot = true
 ; Surface attributes (hex, comma separated) to refuse: a point is refused when its attribute has all the bits of an entry. Press Back while a
 ; wrong marker is shown: the log gets a [hook-bad] line with its attribute and the attribute is banned until the game closes. The log lists each surface attribute the marker meets as
 ; [hook-surface] attribute 0x... at (x, y, z): find the attribute of a tree or of the start area there and list it here.
-hook_reject_attr =
+hook_reject_attr = 0x500/0xFFFFFF00
 ; In the air the hop at the arrival made the character flick up and slide off; false keeps it at the point instead.
 hook_coast_air = false
 hook_coast_forward = 220
@@ -458,6 +459,7 @@ void load() {
         else if (key == "hook_motion_pull_air") c.hookMotionPullAir = int(parseFloat(value, float(c.hookMotionPullAir)));
         else if (key == "hook_rope_speed") c.hookRopeSpeed = std::clamp(parseFloat(value, c.hookRopeSpeed), 800.0f, 12000.0f);
         else if (key == "posture_system") c.postureSystem = parseBool(value, c.postureSystem);
+        else if (key == "lock_dot_height") c.lockDotHeight = std::clamp(parseFloat(value, c.lockDotHeight), 0.0f, 300.0f);
         else if (key == "lock_dot") c.lockDot = parseBool(value, c.lockDot);
         else if (key == "deflect_from_guard") c.deflectFromGuard = parseBool(value, c.deflectFromGuard);
         else if (key == "guard_fast") c.guardFast = parseBool(value, c.guardFast);
@@ -473,12 +475,18 @@ void load() {
             }
         }
         else if (key == "hook_max_normal_y") c.hookMaxNormalY = std::clamp(parseFloat(value, c.hookMaxNormalY), 0.0f, 1.0f);
-        else if (key == "hook_reject_attr") {
+        else if (key == "hook_reject_attr") {   // "0x528" (exact) or "0x500/0xFFFFFF00" (value/mask: a whole class)
             c.hookRejectAttrs.clear();
             std::string tok;
             for (size_t i = 0; i <= value.size(); ++i) {
                 if (i == value.size() || value[i] == ',' || value[i] == ' ') {
-                    if (!tok.empty()) { c.hookRejectAttrs.push_back(uint32_t(std::strtoul(tok.c_str(), nullptr, 0))); tok.clear(); }
+                    if (!tok.empty()) {
+                        const size_t sl = tok.find('/');
+                        const uint32_t v = uint32_t(std::strtoul(tok.c_str(), nullptr, 0));
+                        const uint32_t m = sl == std::string::npos ? 0xFFFFFFFFu : uint32_t(std::strtoul(tok.c_str() + sl + 1, nullptr, 0));
+                        c.hookRejectAttrs.push_back(m); c.hookRejectAttrs.push_back(v & m);
+                        tok.clear();
+                    }
                 } else tok += value[i];
             }
         }
@@ -2047,7 +2055,7 @@ int lockDot(float* xyz) {
     if (!t || !(loadFloat(t + 0x118C) > 0.0f)) return 0;
     const float dx = loadFloat(t + 0x70) - loadFloat(pl + 0x70), dz = loadFloat(t + 0x78) - loadFloat(pl + 0x78);
     if (dx * dx + dz * dz > 2500.0f * 2500.0f) return 0;
-    xyz[0] = loadFloat(t + 0x70); xyz[1] = loadFloat(t + 0x74) + 115.0f; xyz[2] = loadFloat(t + 0x78);
+    xyz[0] = loadFloat(t + 0x70); xyz[1] = loadFloat(t + 0x74) + c.lockDotHeight; xyz[2] = loadFloat(t + 0x78);
     return 1;
 }
 int hookPhaseNow() { return g_hookPhase; }
@@ -2062,8 +2070,8 @@ int hookRules(float* maxNormalY, uint32_t* attrs, int max) {
     if (!c.enabled) { *maxNormalY = 1.0f; return 0; }
     *maxNormalY = c.hookMaxNormalY;
     int n = 0;
-    for (uint32_t a : c.hookRejectAttrs) if (n < max) attrs[n++] = a;
-    for (uint32_t a : g_bannedAttrs) if (n < max) attrs[n++] = a;
+    for (size_t i = 0; i + 1 < c.hookRejectAttrs.size(); i += 2) if (n + 1 < max) { attrs[n++] = c.hookRejectAttrs[i]; attrs[n++] = c.hookRejectAttrs[i + 1]; }   // (mask, value) pairs
+    for (uint32_t a : g_bannedAttrs) if (n + 1 < max) { attrs[n++] = 0xFFFFFFFFu; attrs[n++] = a; }
     return n;
 }
 int hookAssist() { return config().enabled && config().hookAssist ? (1 | (config().hookPathCheck ? 2 : 0)) : 0; }  // bit 1: path check
