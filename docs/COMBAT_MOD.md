@@ -365,3 +365,9 @@ animations), which is why the log is needed.
   recovery is multiplied from 1 down to `posture_low_life_regen` (0.25) at no life.
 - Not done: the guard's speed and the recovery from the stagger. The states of the game for them are not known. The log now has
   `[guard] +N ms state .. motion ..` (800 ms after each LT press, 14 times) and `[hit-stun] +N ms state ..` (1.8 s after each hit taken, 14 times).
+
+## v46: the Y long press looks for a door without opening the first-person view
+- From the logs: with a door the game answers the R3 with state 45 (motion 517) within one sample (150 ms); without a door it opens the
+  first-person aim only after ~1.4 s. So the long press now sends R3, keeps the third-person camera on the screen meanwhile, and:
+  state 45 -> the peek runs as the game has it (its own first-person view at the gap is the peek itself);
+  no state 45 after 500 ms -> R3 again (leaves the aim before it shows), the camera comes back 1.2 s later. Log: `[peek] door found` / `[peek] no door`.

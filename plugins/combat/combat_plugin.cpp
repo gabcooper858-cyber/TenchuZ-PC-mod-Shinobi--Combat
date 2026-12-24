@@ -672,6 +672,7 @@ void noteInput(uint8_t leftTrigger) {
 float g_stickX = 0.0f, g_stickY = 0.0f;   // left stick, -1..1 (up = +Y), as the game sees it
 std::atomic<bool> g_pullActive{false};
 std::atomic<bool> g_hookBtnHeld{false};
+std::atomic<int64_t> g_peekHideUntil{0};  // the door-peek probe: until then the camera stays third person (no first-person flash when there is no door)
 std::atomic<int64_t> g_aimAt{0};  // the last frame the over-the-shoulder aim camera was shown
 float g_aimForward[2] = {0.0f, 1.0f};  // its heading on the ground
 float g_camForward[2] = {0.0f, 1.0f};     // camera forward on the ground plane
@@ -1023,6 +1024,10 @@ bool g_firstPerson = false;       // the camera is not a follow camera (first-pe
 void adjustCamera(float* eye, float* target) {
     const Config& c = config();
     if (c.enabled && c.hideAimView && g_hookPhase != 0 && g_hookHideView && g_haveThirdPerson) {  // the aim view is hidden
+        for (int i = 0; i < 4; ++i) { eye[i] = g_thirdPerson[i]; target[i] = g_thirdPerson[4 + i]; }
+        return;
+    }
+    if (c.enabled && nowMs() < g_peekHideUntil.load() && g_haveThirdPerson) {   // probing for a door: the first-person view is kept off the screen
         for (int i = 0; i < 4; ++i) { eye[i] = g_thirdPerson[i]; target[i] = g_thirdPerson[4 + i]; }
         return;
     }
@@ -1999,7 +2004,8 @@ void filterPad(TzPad* pad) {
     // left alone. Every R3 is logged ([peek]).
     {
         static int64_t yDownAt = 0, l3Until = 0, r3From = 0, r3Until = 0, watchUntil = 0, lastLog = 0;
-        static bool longFired = false, r3Prev = false;
+        static bool longFired = false, r3Prev = false, probing = false, cancelSent = false;
+        static int64_t probeAt = 0, cancelAt = 0;
         const uint16_t wb = c.wallButton == "y" ? 0x8000 : c.wallButton == "back" ? 0x0020 : 0;
         const bool own = c.doorPeekMs > 0 && wb && wb != hookButtonBit(c.hookButton);
         const int64_t now = nowMs();
@@ -2013,8 +2019,8 @@ void filterPad(TzPad* pad) {
             if (yDown && yDownAt && !longFired && now - yDownAt >= c.doorPeekMs) {
                 longFired = true;
                 if (inPeek) { r3From = now; r3Until = now + 200; logf("[peek] long press: R3 to leave (state %u)", st); }
-                else if (st == 16) { l3Until = now + 80; r3From = now + 200; r3Until = now + 420; logf("[peek] long press in the wall hug: L3 to leave it, then R3"); }
-                else if (st == 0 || st == 6 || st == 7) { r3From = now; r3Until = now + 220; logf("[peek] long press: R3 (state %u)", st); }   // standing (0) or crouched (6/7): the v42 log peeked from 6
+                else if (st == 16) { l3Until = now + 80; r3From = now + 200; r3Until = now + 420; probing = true; cancelSent = false; probeAt = now + 200; g_peekHideUntil = now + 2600; logf("[peek] long press in the wall hug: L3 to leave it, then R3"); }
+                else if (st == 0 || st == 6 || st == 7) { r3From = now; r3Until = now + 220; probing = true; cancelSent = false; probeAt = now; g_peekHideUntil = now + 2600; logf("[peek] long press: R3 (state %u), looking for a door", st); }   // standing (0) or crouched (6/7): the v42 log peeked from 6
                 else logf("[peek] long press ignored: state %u (the peek needs state 0, 6 or 7)", st);
             }
             if (!yDown && yDownAt) {
@@ -2026,6 +2032,14 @@ void filterPad(TzPad* pad) {
             }
             pad->buttons &= ~uint16_t(0x0040);
             if (now < l3Until) pad->buttons |= 0x0040;
+        }
+        if (probing) {   // is there a door? the game answers with state 45 within about 150 ms; if not, R3 again before the first-person view opens
+            if (st == 45) { probing = false; g_peekHideUntil = 0; logf("[peek] door found (state 45 after %lld ms)", (long long)(now - probeAt)); }
+            else if (!cancelSent && now - probeAt > 500) {
+                cancelSent = true; cancelAt = now; r3From = now; r3Until = now + 200;
+                g_peekHideUntil = now + 1200;
+                logf("[peek] no door (state %u after %lld ms): R3 again to leave the aim view", st, (long long)(now - probeAt));
+            } else if (cancelSent && now - cancelAt > 1000) { probing = false; g_peekHideUntil = 0; }
         }
         if (own && c.hookButton != "r3") {
             if (now >= r3From && now < r3Until) pad->buttons |= 0x0080;
