@@ -280,6 +280,8 @@ void storeVec3(uint32_t address, const float v[3]) {
 // (+0x24) and the surface unit normal (+0x60..+0x68) of the hit. Used to refuse ceilings/floors and listed attributes.
 struct VerdictRay { bool valid = false; uint32_t attr = 0; float normal[3] = {0, 0, 0}; float hit[3] = {0, 0, 0}; };
 VerdictRay g_lastRay;
+VerdictRay g_fanRay;     // the surface of the point the last fan search chose
+VerdictRay g_probeRay;   // ... of the point the marker shows
 // The wall's normal at the point the last probe chose (two more hits around it give a plane); valid only if both extra rays hit.
 float g_fanNormal[3] = {0, 0, 0};
 bool g_fanNormalOk = false;
@@ -317,7 +319,7 @@ bool hookFan(PPCContext& ctx, uint8_t* base, uint32_t player, PPCFunc* verdict, 
         const bool normalOk = nl > 0.8f && nl < 1.2f;
         if (normalOk && maxNormalY < 1.0f && std::fabs(r.normal[1]) / nl > maxNormalY) { ++s_rejHoriz; return true; }
         for (int i = 0; i < rejectCount; ++i)
-            if (r.attr & rejectAttrs[i]) { ++s_rejAttr; return true; }
+            if (rejectAttrs[i] && (r.attr & rejectAttrs[i]) == rejectAttrs[i]) { ++s_rejAttr; return true; }   // all the bits of an entry
         bool seen = false;
         for (int i = 0; i < s_seenAttrs; ++i) seen = seen || s_seen[i] == r.attr;
         if (!seen && s_seenAttrs < 48) {
@@ -396,6 +398,7 @@ bool hookFan(PPCContext& ctx, uint8_t* base, uint32_t player, PPCFunc* verdict, 
     static const float yawStepsB[] = {3, -3, 9, -9, 15, -15, 21, -21, 27, -27, 33, -33};
     const bool pathCheck = plugins::hookPathCheck();
     bool found = false, haveFallback = false, usedFallback = false;
+    VerdictRay bestRay;
     float bestYaw = 0, bestPitch = 0, fallbackYaw = 0, fallbackPitch = 0;
     int checks = 0, skipped = 0;
     for (int pass = 0; pass < 2 && !found; ++pass) {
@@ -429,6 +432,7 @@ bool hookFan(PPCContext& ctx, uint8_t* base, uint32_t player, PPCFunc* verdict, 
                         continue;  // keep going down the column
                     }
                     found = true;
+                    bestRay = g_lastRay;
                     bestYaw = yaw;
                     bestPitch = pitch;
                     ctx = trial;  // the scan goes down from the top, so this is the highest reachable point of the column
@@ -444,8 +448,10 @@ bool hookFan(PPCContext& ctx, uint8_t* base, uint32_t player, PPCFunc* verdict, 
         storeVec3(targetAddr, t);
         PPCContext trial = ctx;
         trial.r3.u64 = player;
+        g_lastRay.valid = false;
         verdict(trial, base);
         if (int32_t(trial.r3.u32) > 0) {
+            bestRay = g_lastRay;
             found = usedFallback = true;
             bestYaw = fallbackYaw;
             bestPitch = fallbackPitch;
@@ -478,6 +484,7 @@ bool hookFan(PPCContext& ctx, uint8_t* base, uint32_t player, PPCFunc* verdict, 
                 for (int i = 0; i < 3; ++i) top[i] = np[i];
                 topPitch = p;
                 accepted = trial;
+                bestRay = g_lastRay;
                 for (int i = 0; i < 4; ++i) { keep[i] = load32(player + 4416 + 4 * i); keep[4 + i] = load32(player + 5200 + 4 * i); }
             }
         }
@@ -486,6 +493,7 @@ bool hookFan(PPCContext& ctx, uint8_t* base, uint32_t player, PPCFunc* verdict, 
         bestPitch = topPitch;
     }
     g_fanNormalOk = false;
+    g_fanRay = bestRay;
     if (found && !usedFallback && !remember) {
         // The wall around the chosen point: one more hit to the side and one lower (1.5 degrees each) make a plane with it. The normal
         // lets the plugin end a pull in front of the wall instead of along it (a pull thrown sideways ended inside the wall).
@@ -690,6 +698,15 @@ int probedHookNormal(float* out3) {
     for (int i = 0; i < 3; ++i) out3[i] = g_probeNormal[i];
     return 1;
 }
+// The surface of the point the marker shows: attribute word, unit normal and the hit position (same freshness as the point).
+int probedHookSurface(uint32_t* attr, float* normal3, float* hit3) {
+    const int64_t at = g_probeAtMs.load();
+    const int64_t now = int64_t(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count());
+    if (!at || now - at > 400 || !g_probeRay.valid) return 0;
+    if (attr) *attr = g_probeRay.attr;
+    for (int i = 0; i < 3; ++i) { if (normal3) normal3[i] = g_probeRay.normal[i]; if (hit3) hit3[i] = g_probeRay.hit[i]; }
+    return 1;
+}
 bool projectWorldPoint(const float* point, float& tx, float& ty) { return projectHookPoint(point, tx, ty); }
 }  // namespace tz::plugins
 
@@ -727,6 +744,7 @@ void hookAssistProbe(PPCContext& ctx, uint8_t* base) {
                     for (int i = 0; i < 3; ++i) g_probePoint[i] = point[i];
                     for (int i = 0; i < 3; ++i) g_probeNormal[i] = g_fanNormal[i];
                     g_probeNormalOk = g_fanNormalOk;
+                    g_probeRay = g_fanRay;
                     g_probeAtMs.store(int64_t(std::chrono::duration_cast<std::chrono::milliseconds>(
                         std::chrono::steady_clock::now().time_since_epoch()).count()));
                 }

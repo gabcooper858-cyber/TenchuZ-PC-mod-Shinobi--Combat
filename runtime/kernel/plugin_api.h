@@ -44,6 +44,8 @@ typedef struct TzPluginApi {
     float (*motionSeconds)(int motion);
     // The wall's unit normal (toward the player) at the hook point of the last probe: 1 and fills out3, 0 when not known. Check `size`.
     int (*hookNormal)(float* out3);
+    // The surface of the point the hook marker shows: attribute word, unit normal, hit position. 1 = filled in, 0 = no marker. Check `size`.
+    int (*hookSurface)(uint32_t* attr, float* normal3, float* hit3);
 } TzPluginApi;
 
 typedef struct TzPostureEnemy { float x, y, z, fill, maxLife; } TzPostureEnemy;
@@ -91,6 +93,8 @@ typedef struct TzPluginHooks {
     // Rules for the hook marker's points (added in v44): *maxNormalY = a surface whose unit normal has |y| above it is refused (1 = no
     // limit); up to max surface attribute words are written to attrs, a point on a surface with any of those bits is refused. Returns how many.
     int (*hookRules)(float* maxNormalY, uint32_t* attrs, int max);
+    // A white dot is drawn on the screen at this world position (the locked target): 1 = yes. (Added in v47.)
+    int (*lockDot)(float* xyz);
 } TzPluginHooks;
 
 #ifdef __cplusplus

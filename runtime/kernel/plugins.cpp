@@ -86,6 +86,7 @@ void loadAll() {
     api.setState = &plugins::requestState;
     api.motionSeconds = &plugins::motionSeconds;
     api.hookNormal = &plugins::probedHookNormal;
+    api.hookSurface = &plugins::probedHookSurface;
     g_modsDir = host::modsDirectory().string();
     api.modsDirUtf8 = g_modsDir.c_str();
 
@@ -183,6 +184,11 @@ int hookRules(float* maxNormalY, uint32_t* attrs, int max) {
     *maxNormalY = 1.0f;
     for (const auto& p : all())
         if (p.hookRules) return p.hookRules(maxNormalY, attrs, max);
+    return 0;
+}
+int lockDot(float* xyz) {
+    for (const auto& p : all())
+        if (p.lockDot && p.lockDot(xyz)) return 1;
     return 0;
 }
 float motionSeconds(int motion) { return motioninfo::seconds(motion); }

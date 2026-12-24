@@ -354,7 +354,7 @@ animations), which is why the log is needed.
   points up or down more than that. New plugin hook `hookRules` (maxNormalY and a list of attribute bits to refuse).
 - Trees and the start area: their surface attribute is not known. Each new attribute the marker meets is logged once as
   `[hook-surface] attribute 0x... normal (..) at (x, y, z)`; with the position of a tree or of the start area in the log, put that
-  attribute (hex) in `hook_reject_attr = 0x..., 0x...` and those surfaces are refused (a point is refused when its attribute has any of the bits).
+  attribute (hex) in `hook_reject_attr = 0x..., 0x...` and those surfaces are refused (a point is refused when its attribute has all the bits of an entry; v47).
 - Rebuild note: native_overrides.cpp changed (the ray override), so delete `%APPDATA%\TenchuZRecomp\tenchu_game.dll`.
 
 ## v45: parry window, posture bar of the enemy, and a study of the guard and the stagger
@@ -371,3 +371,15 @@ animations), which is why the log is needed.
   first-person aim only after ~1.4 s. So the long press now sends R3, keeps the third-person camera on the screen meanwhile, and:
   state 45 -> the peek runs as the game has it (its own first-person view at the gap is the peek itself);
   no state 45 after 500 ms -> R3 again (leaves the aim before it shows), the camera comes back 1.2 s later. Log: `[peek] door found` / `[peek] no door`.
+
+## v47: marker reports, no posture system, a faster guard, a dot on the lock-on target
+- The v44 log: the marker accepted tall flat walls (planes x = -2139, -2099, -2130, -999 and z = 3300, 3700, 3731 at heights 450-780 above
+  the ground: probably invisible collision or the map's limits) and the surface attributes vary a lot (0x4xx, 0x5xx, 0x2xxx, 0x42xx...), so
+  they cannot be listed by guess. Back = "this marker is wrong": it logs `[hook-bad] attribute .. normal .. hit .. height .. distance ..`
+  and bans that attribute (all its bits) until the game closes. Send the log: the ones you reported give the rule.
+- `posture_system = false`: no enemy posture, no break, no bars (the game's own guard gauge stays).
+- `deflect_from_guard` (true): the 200 ms window counts from the guard state (3), which the game enters ~100 ms after the LT press (v45 log).
+- `guard_fast`: LT standing/running -> setState(3) at once. `guard_cancel_stun`: LT in the stagger (states 46, 49, 50 of the v45 log) -> guard.
+  `stun_max_ms` (450): those states end after that long; `guard_hit_ms` (250): the reaction to a blocked hit (state 4). Logs `[guard]`, `[stun]`.
+- `lock_dot`: a white dot on the locked target (the game's target field when learned, otherwise the plugin's own), at chest height.
+- Rebuild note: native_overrides.cpp / plugins / overlay changed, so delete `%APPDATA%\TenchuZRecomp\tenchu_game.dll`.

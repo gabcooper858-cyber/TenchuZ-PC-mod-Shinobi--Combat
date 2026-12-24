@@ -28,6 +28,8 @@ int postureHud(float* player, float* enemy);
 // The last hook point the marker probe found (see TzPluginApi::hookPoint).
 int probedHookPoint(float* out3);
 int probedHookNormal(float* out3);
+int probedHookSurface(uint32_t* attr, float* normal3, float* hit3);
+int lockDot(float* xyz);
 int requestMotion(int motion);
 int requestState(int state);
 int postureEnemies(TzPostureEnemy* out, int max);

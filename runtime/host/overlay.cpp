@@ -831,6 +831,22 @@ void drawPostureBars() {
     }
 }
 
+// Lock-on: a small white dot on the locked target.
+void drawLockDot() {
+    float w[3];
+    if (!tz::plugins::lockDot(w)) return;
+    float tx = 0, ty = 0;
+    if (!tz::plugins::projectWorldPoint(w, tx, ty)) return;
+    const ImGuiIO& io = ImGui::GetIO();
+    const float k = io.DisplaySize.y * 0.5f / 0.4452869f;
+    const float cx = io.DisplaySize.x * 0.5f + tx * k, cy = io.DisplaySize.y * 0.5f - ty * k;
+    if (cx < 0 || cx > io.DisplaySize.x || cy < 0 || cy > io.DisplaySize.y) return;
+    ImDrawList* d = ImGui::GetForegroundDrawList();
+    const float r = std::max(3.0f, io.DisplaySize.y * 0.0035f);
+    d->AddCircleFilled(ImVec2(cx, cy), r + 1.5f, IM_COL32(0, 0, 0, 160), 20);
+    d->AddCircleFilled(ImVec2(cx, cy), r, IM_COL32(255, 255, 255, 255), 20);
+}
+
 // Grappling hook available: a small ring and diamond above the middle of the screen.
 std::atomic<bool> g_hookMarker{false};
 std::atomic<bool> g_hookMarkerHasPos{false};
@@ -1829,7 +1845,7 @@ void render(ID3D11RenderTargetView* target, float fps) {
     if (showFps) drawFps(fps);
     if (notice) drawNotice(noticeText);
     if (marker) drawHookMarker();
-    if (bars) drawPostureBars();
+    if (bars) { drawPostureBars(); drawLockDot(); }
     if (g_open) drawMenu();
     ImGui::Render();
     g_context->OMSetRenderTargets(1, &target, nullptr);

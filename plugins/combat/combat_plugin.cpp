@@ -69,6 +69,14 @@ struct Config {
     int deflectChainMs = 700;           // after a deflect, further blocked hits this soon (combos, a second enemy) deflect too
     float wideGuard = 0.4f;             // while guarding, hits that get past the block do this much less damage
     bool lockSwitch = true;             // flick the right stick while locked on (RT) to change target
+    bool postureSystem = false;         // the posture system (enemy posture, its break, the bars): removed in v47
+    bool lockDot = true;                // a white dot on the locked target
+    bool deflectFromGuard = true;       // the deflect window counts from the guard state (not from the LT press)
+    bool guardFast = true;              // LT pressed standing or running: the guard state at once, not ~100 ms later
+    bool guardCancelStun = true;        // LT pressed in the stagger after a hit: the guard
+    int stunMaxMs = 450;                // the stagger states below end after this long
+    int guardHitMs = 250;               // the reaction to a blocked hit (state 4) ends after this long
+    std::vector<uint32_t> stunStates = {46, 49, 50};
     bool postureBar = true;             // posture bars on the screen (yours and your enemy's)
     int doorPeekMs = 300;               // hold the wall-hug button this long: also taps R3, the game's own look through a door gap (0 = off)
     std::string wallButton = "y";       // wall hug (the game: click LS) on one button; the roll then keeps RB + A
@@ -110,7 +118,7 @@ struct Config {
     int hookMotionPullAir = 284;     // pull animation when the hook was thrown from the air (the game's flagged variant)
     float hookRopeSpeed = 4000.0f;   // ground: the throw lasts until the hook has reached the point at this speed (units/s)
     float hookMaxNormalY = 0.5f;     // the hook point's surface must be a wall: |normal.y| above this (ceilings, floors, roof tops) is refused; 1 = off
-    std::vector<uint32_t> hookRejectAttrs;  // surface attribute words (bits) whose points are refused (trees, ...); see [hook-surface] in the log
+    std::vector<uint32_t> hookRejectAttrs;  // surface attribute words (all their bits set) whose points are refused (trees, ...); see [hook-surface] in the log
     bool hookFling = false;          // button held when the hook ends: fling off along the stick (removed by default in v44)
     bool hookCoast = false;          // (default off in v44)           // after arriving the player is handed over in a short hop (the game's gravity), not dropped
     bool hookCoastAir = false;       // ... the same after a pull that started in the air (false: it stays where it arrived)
@@ -318,7 +326,24 @@ hook_coast = false
 hook_fling = false
 ; The hook marker only accepts walls: a surface whose normal points up or down by more than this (ceiling, floor, a roof's top) is refused.
 hook_max_normal_y = 0.5
-; Surface attributes (hex bits, comma separated) to refuse. The log lists each surface attribute the marker meets as
+; ---- v47: defence ---------------------------------------------------------------
+; The posture system (enemy posture bars, posture break) is off. true brings it back.
+posture_system = false
+; The deflect window (deflect_window_ms) counts from the moment the game enters the guard state (about 100 ms after the LT press),
+; so the whole window can be used.
+deflect_from_guard = true
+; LT pressed standing or running: the guard state starts at once.
+guard_fast = true
+; LT pressed in the stagger after a hit (states in stun_states): the guard starts at once. The stagger also ends after stun_max_ms,
+; and the reaction to a blocked hit (state 4) after guard_hit_ms (0 = no limit).
+guard_cancel_stun = true
+stun_max_ms = 450
+guard_hit_ms = 250
+stun_states = 46, 49, 50
+; A white dot on the locked-on target.
+lock_dot = true
+; Surface attributes (hex, comma separated) to refuse: a point is refused when its attribute has all the bits of an entry. Press Back while a
+; wrong marker is shown: the log gets a [hook-bad] line with its attribute and the attribute is banned until the game closes. The log lists each surface attribute the marker meets as
 ; [hook-surface] attribute 0x... at (x, y, z): find the attribute of a tree or of the start area there and list it here.
 hook_reject_attr =
 ; In the air the hop at the arrival made the character flick up and slide off; false keeps it at the point instead.
@@ -432,6 +457,21 @@ void load() {
         else if (key == "hook_air_momentum") c.hookAirMomentum = parseBool(value, c.hookAirMomentum);
         else if (key == "hook_motion_pull_air") c.hookMotionPullAir = int(parseFloat(value, float(c.hookMotionPullAir)));
         else if (key == "hook_rope_speed") c.hookRopeSpeed = std::clamp(parseFloat(value, c.hookRopeSpeed), 800.0f, 12000.0f);
+        else if (key == "posture_system") c.postureSystem = parseBool(value, c.postureSystem);
+        else if (key == "lock_dot") c.lockDot = parseBool(value, c.lockDot);
+        else if (key == "deflect_from_guard") c.deflectFromGuard = parseBool(value, c.deflectFromGuard);
+        else if (key == "guard_fast") c.guardFast = parseBool(value, c.guardFast);
+        else if (key == "guard_cancel_stun") c.guardCancelStun = parseBool(value, c.guardCancelStun);
+        else if (key == "stun_max_ms") c.stunMaxMs = std::clamp(int(parseFloat(value, float(c.stunMaxMs))), 0, 3000);
+        else if (key == "guard_hit_ms") c.guardHitMs = std::clamp(int(parseFloat(value, float(c.guardHitMs))), 0, 3000);
+        else if (key == "stun_states") {
+            c.stunStates.clear();
+            std::string tok;
+            for (size_t i = 0; i <= value.size(); ++i) {
+                if (i == value.size() || value[i] == ',' || value[i] == ' ') { if (!tok.empty()) { c.stunStates.push_back(uint32_t(std::strtoul(tok.c_str(), nullptr, 0))); tok.clear(); } }
+                else tok += value[i];
+            }
+        }
         else if (key == "hook_max_normal_y") c.hookMaxNormalY = std::clamp(parseFloat(value, c.hookMaxNormalY), 0.0f, 1.0f);
         else if (key == "hook_reject_attr") {
             c.hookRejectAttrs.clear();
@@ -519,6 +559,7 @@ constexpr double kGaugeMax = 100.0;
 
 // Guard input: the moment LT went down (ms, 0 = up) and the held state.
 std::atomic<int64_t> g_guardDownAt{0};
+std::atomic<int64_t> g_guardStateAt{0};   // the game entered the guard state (3) at this time
 std::atomic<bool> g_guardHeld{false};
 
 // The gauge before this frame's hits: the mid-asm hook sees only the value after the hit.
@@ -552,7 +593,7 @@ uint32_t nearestEnemy(float maxDist) {
 
 // Posture an enemy gains (the bar). At 100 the enemy loses a share of its life and starts again from 0.
 void addPosture(uint32_t enemy, float amount, const Config& c) {
-    if (!enemy || amount <= 0.0f) return;
+    if (!c.postureSystem || !enemy || amount <= 0.0f) return;
     std::lock_guard lock(g_postureMutex);
     EnemyPosture& e = g_enemyPosture[enemy];
     e.value += amount;
@@ -832,6 +873,8 @@ float lockTurnStick() {
     return std::fabs(v) < 0.3f ? (v < 0 ? -0.3f : 0.3f) : v;
 }
 
+bool api_ok() { return g_api && g_api->setState; }
+
 void applyFrame() {
     const Config& c = config();
     if (!c.enabled) return;
@@ -893,6 +936,34 @@ void applyFrame() {
         static int guardRuns = 0, hitRuns = 0;
         const int64_t nowT = nowMs();
         const int64_t down = g_guardDownAt.load();
+        {   // the guard state, the stagger after a hit, and a guard that comes at once
+            static uint32_t lastSt = 0;
+            static int64_t stunSince = 0, guardHitSince = 0;
+            const uint32_t st = load32(p + 0x1220);
+            if (st == 3 && lastSt != 3) g_guardStateAt = nowT;
+            lastSt = st;
+            bool stun = false;
+            for (uint32_t v : c.stunStates) stun = stun || v == st;
+            const bool pressed = down != lastDown && down;
+            if (pressed && !g_pullActive.load() && api_ok()) {
+                if (c.guardCancelStun && stun) { g_api->setState(3); logf("[guard] LT in the stagger (state %u): guard at once", st); stunSince = 0; }
+                else if (c.guardFast && (st == 0 || st == 1 || st == 2)) { g_api->setState(3); TZ_TRACE("combat", "[guard] LT pressed in state %u: guard at once", st); }
+            }
+            if (stun) {
+                if (!stunSince) stunSince = nowT;
+                if (c.stunMaxMs > 0 && nowT - stunSince > c.stunMaxMs && api_ok()) {
+                    logf("[stun] state %u cut after %lld ms", st, (long long)(nowT - stunSince));
+                    g_api->setState(g_guardHeld.load() ? 3 : 0); stunSince = 0;
+                }
+            } else stunSince = 0;
+            if (st == 4) {
+                if (!guardHitSince) guardHitSince = nowT;
+                if (c.guardHitMs > 0 && nowT - guardHitSince > c.guardHitMs && api_ok()) {
+                    logf("[stun] blocked-hit reaction cut after %lld ms", (long long)(nowT - guardHitSince));
+                    g_api->setState(g_guardHeld.load() ? 3 : 0); guardHitSince = 0;
+                }
+            } else guardHitSince = 0;
+        }
         if (down != lastDown) { lastDown = down; if (down && guardRuns < 14) { ++guardRuns; guardWatch = down + 800; nextLog = 0; logf("[guard] LT pressed (run %d)", guardRuns); } }
         const float life = loadFloat(p + 0x118C), gg = loadFloat(p + kGauge);
         if (lastLife >= 0.0f && hitRuns < 14 && (life < lastLife - 0.5f || gg < lastG - 2.0f)) {
@@ -936,7 +1007,7 @@ void applyFrame() {
 // Posture lost to a landed hit. Never below 1: the break itself happens at the next blocked hit
 // (the game's own test), so nothing here can leave a character in a state the game does not know.
 void dropPosture(uint32_t character, double amount) {
-    if (amount <= 0.0) return;
+    if (!config().postureSystem || amount <= 0.0) return;
     const float gauge = loadFloat(character + kGauge);
     if (!(gauge > 1.0f)) return;
     storeFloat(character + kGauge, float(std::max(1.0, double(gauge) - amount)));
@@ -981,7 +1052,9 @@ double adjustGuardGauge(uint32_t character, double gauge) {
         const int64_t down = g_guardDownAt.load();
         const int64_t nowT = nowMs();
         const int64_t lastDeflect = g_lastDeflectAt.load();
-        const bool fresh = down && nowT - down <= c.deflectWindowMs;
+        const int64_t gs = g_guardStateAt.load();
+        const int64_t from = (c.deflectFromGuard && gs >= down) ? gs : down;   // the window starts when the guard really exists
+        const bool fresh = down && nowT - from <= c.deflectWindowMs;
         const bool chained = lastDeflect && nowT - lastDeflect <= c.deflectChainMs;
         const bool deflect = c.deflectWindowMs > 0 && g_guardHeld.load() && (fresh || chained);
         if (deflect) {
@@ -1935,7 +2008,7 @@ uint16_t rollButtonBit(const std::string& name) {
 int postureHud(float* player, float* enemy) {
     const Config& c = config();
     int flags = 0;
-    if (!c.enabled || !c.postureBar) return 0;
+    if (!c.enabled || !c.postureBar || !c.postureSystem) return 0;
     const uint32_t p = ::player();
     if (p && loadFloat(p + 0x118C) > 0.0f) {
         const float fill = 1.0f - std::clamp(loadFloat(p + kGauge) / float(kGaugeMax), 0.0f, 1.0f);
@@ -1952,7 +2025,7 @@ int postureHud(float* player, float* enemy) {
 // Enemies with a recently changed posture: the head position (feet + 190 up), fill and base life.
 int postureEnemies(TzPostureEnemy* out, int max) {
     const Config& c = config();
-    if (!c.enabled || !c.postureBar) return 0;
+    if (!c.enabled || !c.postureBar || !c.postureSystem) return 0;
     int n = 0;
     const int64_t t = nowMs();
     std::lock_guard lock(g_postureMutex);
@@ -1964,18 +2037,33 @@ int postureEnemies(TzPostureEnemy* out, int max) {
     }
     return n;
 }
+int lockDot(float* xyz) {
+    const Config& c = config();
+    if (!c.enabled || !c.lockDot || !g_lockHeld.load()) return 0;
+    const uint32_t pl = ::player();
+    if (!pl) return 0;
+    uint32_t t = g_lockOffset ? load32(pl + g_lockOffset) : 0;
+    if (!t || !(loadFloat(t + 0x118C) > 0.0f)) t = g_ownTarget;
+    if (!t || !(loadFloat(t + 0x118C) > 0.0f)) return 0;
+    const float dx = loadFloat(t + 0x70) - loadFloat(pl + 0x70), dz = loadFloat(t + 0x78) - loadFloat(pl + 0x78);
+    if (dx * dx + dz * dz > 2500.0f * 2500.0f) return 0;
+    xyz[0] = loadFloat(t + 0x70); xyz[1] = loadFloat(t + 0x74) + 115.0f; xyz[2] = loadFloat(t + 0x78);
+    return 1;
+}
 int hookPhaseNow() { return g_hookPhase; }
 int rightSign() {
     if (g_mapScore > 200.0) return 1;
     if (g_mapScore < -200.0) return -1;
     return 0;
 }
+std::vector<uint32_t> g_bannedAttrs;   // surfaces the player reported with the Back button this session
 int hookRules(float* maxNormalY, uint32_t* attrs, int max) {
     const Config& c = config();
     if (!c.enabled) { *maxNormalY = 1.0f; return 0; }
     *maxNormalY = c.hookMaxNormalY;
     int n = 0;
     for (uint32_t a : c.hookRejectAttrs) if (n < max) attrs[n++] = a;
+    for (uint32_t a : g_bannedAttrs) if (n < max) attrs[n++] = a;
     return n;
 }
 int hookAssist() { return config().enabled && config().hookAssist ? (1 | (config().hookPathCheck ? 2 : 0)) : 0; }  // bit 1: path check
@@ -1986,6 +2074,26 @@ void filterPad(TzPad* pad) {
     g_stickX = std::clamp(pad->leftX / 32767.0f, -1.0f, 1.0f);
     g_stickY = std::clamp(pad->leftY / 32767.0f, -1.0f, 1.0f);
     g_rawButtons = pad->buttons;
+    {   // Back = "this hook marker is wrong": log the surface it sits on and ban its attribute for the rest of the session
+        static bool backPrev = false;
+        const bool back = (pad->buttons & 0x0020) != 0 && c.wallButton != "back";
+        if (back && !backPrev && g_api && g_api->size >= offsetof(TzPluginApi, hookSurface) + sizeof(void*) && g_api->hookSurface) {
+            uint32_t attr = 0;
+            float nrm[3] = {0, 0, 0}, hit[3] = {0, 0, 0};
+            if (g_api->hookSurface(&attr, nrm, hit)) {
+                const uint32_t pl = player();
+                const float px = pl ? loadFloat(pl + 0x70) : 0.0f, py = pl ? loadFloat(pl + 0x74) : 0.0f, pz = pl ? loadFloat(pl + 0x78) : 0.0f;
+                logf("[hook-bad] attribute 0x%X normal (%.2f, %.2f, %.2f) hit (%.0f, %.0f, %.0f) player (%.0f, %.0f, %.0f) height %.0f distance %.0f; banned until the game closes",
+                     attr, nrm[0], nrm[1], nrm[2], hit[0], hit[1], hit[2], px, py, pz, hit[1] - py,
+                     std::sqrt((hit[0] - px) * (hit[0] - px) + (hit[1] - py) * (hit[1] - py) + (hit[2] - pz) * (hit[2] - pz)));
+                bool have = false;
+                for (uint32_t a : g_bannedAttrs) have = have || a == attr;
+                if (!have && g_bannedAttrs.size() < 12) g_bannedAttrs.push_back(attr);
+                pad->buttons &= ~uint16_t(0x0020);
+            }
+        }
+        backPrev = back;
+    }
     if (c.aimWalk && nowMs() - g_aimAt.load() < 150) { pad->leftX = 0; pad->leftY = 0; }   // the aim view: the left stick walks (applyFrame), the game does not see it
     const bool r3Hook = hookButtonBit(c.hookButton) == 0x0080;
     if (c.disableR3 && !r3Hook) pad->buttons &= ~uint16_t(0x0080);
@@ -2155,6 +2263,7 @@ TZ_EXPORT int TzPluginInit(const TzPluginApi* api, TzPluginHooks* hooks) {
     hooks->filterPad = &filterPad;
     hooks->hookAssist = &hookAssist;
     hooks->hookRules = &hookRules;
+    hooks->lockDot = &lockDot;
     hooks->rightSign = &rightSign;
     hooks->hookPhase = &hookPhaseNow;
     hooks->postureHud = &postureHud;
