@@ -119,6 +119,9 @@ struct Config {
     int hookMotionPullAir = 284;     // pull animation when the hook was thrown from the air (the game's flagged variant)
     float hookRopeSpeed = 4000.0f;   // ground: the throw lasts until the hook has reached the point at this speed (units/s)
     float hookMaxNormalY = 0.5f;     // the hook point's surface must be a wall: |normal.y| above this (ceilings, floors, roof tops) is refused; 1 = off
+    std::vector<float> hookRejectPos;       // (x, y, z, radius) spheres: hook points inside are refused
+    float hookBanRadius = 600.0f;           // radius of the sphere a Back report bans
+    bool hookPlaneCheck = true;             // every point must sit on a real wall: three nearby hits make a plane, steep enough
     std::vector<uint32_t> hookRejectAttrs;  // surface attribute words (all their bits set) whose points are refused (trees, ...); see [hook-surface] in the log
     bool hookFling = false;          // button held when the hook ends: fling off along the stick (removed by default in v44)
     bool hookCoast = false;          // (default off in v44)           // after arriving the player is handed over in a short hop (the game's gravity), not dropped
@@ -344,9 +347,15 @@ stun_states = 46, 49, 50
 ; A white dot on the locked-on target.
 lock_dot = true
 ; Surface attributes (hex, comma separated) to refuse: a point is refused when its attribute has all the bits of an entry. Press Back while a
-; wrong marker is shown: the log gets a [hook-bad] line with its attribute and the attribute is banned until the game closes. The log lists each surface attribute the marker meets as
+; wrong marker is shown: the log gets a [hook-bad] line with its attribute and a sphere around it is banned until the game closes. The log lists each surface attribute the marker meets as
 ; [hook-surface] attribute 0x... at (x, y, z): find the attribute of a tree or of the start area there and list it here.
 hook_reject_attr = 0x500/0xFFFFFF00
+; Spheres (x y z radius; ...) where no hook point is allowed (invisible walls, trees). The Back button adds one around the marker for the session
+; and writes "[hook-bad]" in the log with the numbers to paste here.
+hook_reject_pos =
+hook_ban_radius = 600
+; every marker point is checked on three nearby hits: they must form a wall (not a ceiling, an edge or a thin object)
+hook_plane_check = true
 ; In the air the hop at the arrival made the character flick up and slide off; false keeps it at the point instead.
 hook_coast_air = false
 hook_coast_forward = 220
@@ -490,6 +499,19 @@ void load() {
                 } else tok += value[i];
             }
         }
+        else if (key == "hook_reject_pos") {   // "x y z r; x y z r"
+            c.hookRejectPos.clear();
+            std::string tok; std::vector<float> cur;
+            auto flush = [&]() { if (!tok.empty()) { cur.push_back(std::strtof(tok.c_str(), nullptr)); tok.clear(); } };
+            auto endEntry = [&]() { flush(); if (cur.size() == 4) for (float f : cur) c.hookRejectPos.push_back(f); cur.clear(); };
+            for (size_t i = 0; i <= value.size(); ++i) {
+                if (i == value.size() || value[i] == ';') endEntry();
+                else if (value[i] == ' ' || value[i] == ',') flush();
+                else tok += value[i];
+            }
+        }
+        else if (key == "hook_ban_radius") c.hookBanRadius = std::clamp(parseFloat(value, c.hookBanRadius), 50.0f, 3000.0f);
+        else if (key == "hook_plane_check") c.hookPlaneCheck = parseBool(value, c.hookPlaneCheck);
         else if (key == "hook_fling") c.hookFling = parseBool(value, c.hookFling);
         else if (key == "hook_coast") c.hookCoast = parseBool(value, c.hookCoast);
         else if (key == "hook_coast_air") c.hookCoastAir = parseBool(value, c.hookCoastAir);
@@ -2064,17 +2086,24 @@ int rightSign() {
     if (g_mapScore < -200.0) return -1;
     return 0;
 }
-std::vector<uint32_t> g_bannedAttrs;   // surfaces the player reported with the Back button this session
+std::vector<float> g_bannedPos;   // spheres (x, y, z, r) the player reported with the Back button this session
 int hookRules(float* maxNormalY, uint32_t* attrs, int max) {
     const Config& c = config();
     if (!c.enabled) { *maxNormalY = 1.0f; return 0; }
     *maxNormalY = c.hookMaxNormalY;
     int n = 0;
     for (size_t i = 0; i + 1 < c.hookRejectAttrs.size(); i += 2) if (n + 1 < max) { attrs[n++] = c.hookRejectAttrs[i]; attrs[n++] = c.hookRejectAttrs[i + 1]; }   // (mask, value) pairs
-    for (uint32_t a : g_bannedAttrs) if (n + 1 < max) { attrs[n++] = 0xFFFFFFFFu; attrs[n++] = a; }
     return n;
 }
-int hookAssist() { return config().enabled && config().hookAssist ? (1 | (config().hookPathCheck ? 2 : 0)) : 0; }  // bit 1: path check
+int hookBans(float* out, int max) {
+    const Config& c = config();
+    if (!c.enabled) return 0;
+    int n = 0;
+    for (size_t i = 0; i + 3 < c.hookRejectPos.size(); i += 4) if (n < max) { for (int k = 0; k < 4; ++k) out[n * 4 + k] = c.hookRejectPos[i + k]; ++n; }
+    for (size_t i = 0; i + 3 < g_bannedPos.size(); i += 4) if (n < max) { for (int k = 0; k < 4; ++k) out[n * 4 + k] = g_bannedPos[i + k]; ++n; }
+    return n;
+}
+int hookAssist() { return config().enabled && config().hookAssist ? (1 | (config().hookPathCheck ? 2 : 0) | (config().hookPlaneCheck ? 4 : 0)) : 0; }  // bit 1: path check
 
 uint16_t g_rawButtons = 0;  // the pad as the game's player pressed it, before this filter changed it
 void filterPad(TzPad* pad) {
@@ -2091,12 +2120,11 @@ void filterPad(TzPad* pad) {
             if (g_api->hookSurface(&attr, nrm, hit)) {
                 const uint32_t pl = player();
                 const float px = pl ? loadFloat(pl + 0x70) : 0.0f, py = pl ? loadFloat(pl + 0x74) : 0.0f, pz = pl ? loadFloat(pl + 0x78) : 0.0f;
-                logf("[hook-bad] attribute 0x%X normal (%.2f, %.2f, %.2f) hit (%.0f, %.0f, %.0f) player (%.0f, %.0f, %.0f) height %.0f distance %.0f; banned until the game closes",
+                logf("[hook-bad] attribute 0x%X normal (%.2f, %.2f, %.2f) hit (%.0f, %.0f, %.0f) player (%.0f, %.0f, %.0f) height %.0f distance %.0f; the area is banned until the game closes",
                      attr, nrm[0], nrm[1], nrm[2], hit[0], hit[1], hit[2], px, py, pz, hit[1] - py,
                      std::sqrt((hit[0] - px) * (hit[0] - px) + (hit[1] - py) * (hit[1] - py) + (hit[2] - pz) * (hit[2] - pz)));
-                bool have = false;
-                for (uint32_t a : g_bannedAttrs) have = have || a == attr;
-                if (!have && g_bannedAttrs.size() < 12) g_bannedAttrs.push_back(attr);
+                if (g_bannedPos.size() < 4 * 24) { g_bannedPos.push_back(hit[0]); g_bannedPos.push_back(hit[1]); g_bannedPos.push_back(hit[2]); g_bannedPos.push_back(c.hookBanRadius); }
+                logf("[hook-bad] to keep it: hook_reject_pos = %.0f %.0f %.0f %.0f", hit[0], hit[1], hit[2], c.hookBanRadius);
                 pad->buttons &= ~uint16_t(0x0020);
             }
         }
@@ -2272,6 +2300,7 @@ TZ_EXPORT int TzPluginInit(const TzPluginApi* api, TzPluginHooks* hooks) {
     hooks->hookAssist = &hookAssist;
     hooks->hookRules = &hookRules;
     hooks->lockDot = &lockDot;
+    hooks->hookBans = &hookBans;
     hooks->rightSign = &rightSign;
     hooks->hookPhase = &hookPhaseNow;
     hooks->postureHud = &postureHud;

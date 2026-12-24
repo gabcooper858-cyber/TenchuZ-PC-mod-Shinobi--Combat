@@ -19,6 +19,7 @@ void filterPad(TzPad& pad);
 bool hookAssist();
 // The plugin asked the hook point search to check that the way from the character to the point is clear (hookAssist bit 1).
 bool hookPathCheck();
+bool hookPlaneCheck();
 // The plugin's rules for hook points (maxNormalY 1 and no attributes when there is none): returns how many attributes.
 int hookRules(float* maxNormalY, uint32_t* attrs, int max);
 float motionSeconds(int motion);
@@ -30,6 +31,7 @@ int probedHookPoint(float* out3);
 int probedHookNormal(float* out3);
 int probedHookSurface(uint32_t* attr, float* normal3, float* hit3);
 int lockDot(float* xyz);
+int hookBans(float* out, int max);
 int requestMotion(int motion);
 int requestState(int state);
 int postureEnemies(TzPostureEnemy* out, int max);

@@ -180,10 +180,20 @@ bool hookPathCheck() {
         if (p.hookAssist && (p.hookAssist() & 2)) return true;
     return false;
 }
+bool hookPlaneCheck() {
+    for (const auto& p : all())
+        if (p.hookAssist && (p.hookAssist() & 4)) return true;
+    return false;
+}
 int hookRules(float* maxNormalY, uint32_t* attrs, int max) {
     *maxNormalY = 1.0f;
     for (const auto& p : all())
         if (p.hookRules) return p.hookRules(maxNormalY, attrs, max);
+    return 0;
+}
+int hookBans(float* out, int max) {
+    for (const auto& p : all())
+        if (p.hookBans) return p.hookBans(out, max);
     return 0;
 }
 int lockDot(float* xyz) {

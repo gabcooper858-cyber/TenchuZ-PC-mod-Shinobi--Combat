@@ -310,7 +310,10 @@ bool hookFan(PPCContext& ctx, uint8_t* base, uint32_t player, PPCFunc* verdict, 
     float maxNormalY = 1.0f;
     uint32_t rejectAttrs[32];
     const int rejectCount = plugins::hookRules(&maxNormalY, rejectAttrs, 32);   // (mask, value) pairs
-    static int s_rejHoriz = 0, s_rejAttr = 0, s_seenAttrs = 0;
+    float bans[96];
+    const int banCount = plugins::hookBans(bans, 24);   // (x, y, z, radius) spheres
+    const bool planeCheck = plugins::hookPlaneCheck();
+    static int s_rejHoriz = 0, s_rejAttr = 0, s_seenAttrs = 0, s_rejPlane = 0, s_rejPos = 0;
     static uint32_t s_seen[48];
     auto surfaceBad = [&]() -> bool {   // the verdict just accepted a point: is its surface one to refuse?
         const VerdictRay& r = g_lastRay;
@@ -318,6 +321,10 @@ bool hookFan(PPCContext& ctx, uint8_t* base, uint32_t player, PPCFunc* verdict, 
         const float nl = std::sqrt(r.normal[0] * r.normal[0] + r.normal[1] * r.normal[1] + r.normal[2] * r.normal[2]);
         const bool normalOk = nl > 0.8f && nl < 1.2f;
         if (normalOk && maxNormalY < 1.0f && std::fabs(r.normal[1]) / nl > maxNormalY) { ++s_rejHoriz; return true; }
+        for (int i = 0; i < banCount; ++i) {
+            const float bx = r.hit[0] - bans[i * 4], by = r.hit[1] - bans[i * 4 + 1], bz = r.hit[2] - bans[i * 4 + 2];
+            if (bx * bx + by * by + bz * bz < bans[i * 4 + 3] * bans[i * 4 + 3]) { ++s_rejPos; return true; }
+        }
         for (int i = 0; i + 1 < rejectCount; i += 2)
             if (rejectAttrs[i] && (r.attr & rejectAttrs[i]) == rejectAttrs[i + 1]) { ++s_rejAttr; return true; }   // masked value
         bool seen = false;
@@ -391,6 +398,45 @@ bool hookFan(PPCContext& ctx, uint8_t* base, uint32_t player, PPCFunc* verdict, 
         }
         return 1;
     };
+    // Is the point on a real wall? Two more verdict rays 1.5 degrees to the side and below make a plane with it; the three hits must
+    // lie close together (one surface, not an edge or a thin branch) and the plane must be steep (the engine's own normal is not
+    // trusted alone: ceilings and tops were still offered). Writes the plane's normal (toward the camera) into n. The point the
+    // verdict stores in the player is put back.
+    auto wallOk = [&](float yaw, float pitch, const float* top, float* n) -> bool {
+        uint32_t keep[8];
+        for (int i = 0; i < 4; ++i) { keep[i] = load32(player + 4416 + 4 * i); keep[4 + i] = load32(player + 5200 + 4 * i); }
+        auto hitAt = [&](float y, float p, float* out) -> bool {
+            const float cp = std::cos(p);
+            const float dir[3] = {cp * std::sin(y), std::sin(p), cp * std::cos(y)};
+            const float t[3] = {eye[0] + dir[0] * length, eye[1] + dir[1] * length, eye[2] + dir[2] * length};
+            storeVec3(targetAddr, t);
+            PPCContext trial = ctx;
+            trial.r3.u64 = player;
+            g_lastRay.valid = false;
+            verdict(trial, base);
+            if (int32_t(trial.r3.u32) <= 0) return false;
+            out[0] = loadFloat(player + 4416); out[1] = loadFloat(player + 4420); out[2] = loadFloat(player + 4424);
+            const float ex = out[0] - top[0], ey = out[1] - top[1], ez = out[2] - top[2];
+            const float dl = std::sqrt(ex * ex + ey * ey + ez * ez);
+            return dl > 5.0f && dl < 250.0f;
+        };
+        float a[3], b[3];
+        bool okA = hitAt(yaw + 1.5f * kDeg, pitch, a);
+        if (!okA) okA = hitAt(yaw - 1.5f * kDeg, pitch, a);
+        const bool okB = hitAt(yaw, pitch - 1.5f * kDeg, b);
+        for (int i = 0; i < 4; ++i) { store32(player + 4416 + 4 * i, keep[i]); store32(player + 5200 + 4 * i, keep[4 + i]); }
+        if (!okA || !okB) return false;
+        const float u[3] = {a[0] - top[0], a[1] - top[1], a[2] - top[2]}, v[3] = {b[0] - top[0], b[1] - top[1], b[2] - top[2]};
+        float m[3] = {u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]};
+        const float nl = std::sqrt(m[0] * m[0] + m[1] * m[1] + m[2] * m[2]);
+        if (nl < 1.0f) return false;
+        for (float& c : m) c /= nl;
+        if (m[0] * (eye[0] - top[0]) + m[1] * (eye[1] - top[1]) + m[2] * (eye[2] - top[2]) < 0.0f)
+            for (float& c : m) c = -c;
+        if (maxNormalY < 1.0f && std::fabs(m[1]) > std::min(1.0f, maxNormalY + 0.2f)) return false;
+        for (int i = 0; i < 3; ++i) n[i] = m[i];
+        return true;
+    };
     // Two passes: the usual columns first and, only if nothing usable was found, the columns in between (half a step
     // lower). A point whose path is blocked is skipped (a lower point of the column or another column may be reachable);
     // if every point found has a blocked path, the best of those is still offered, as before.
@@ -400,7 +446,7 @@ bool hookFan(PPCContext& ctx, uint8_t* base, uint32_t player, PPCFunc* verdict, 
     bool found = false, haveFallback = false, usedFallback = false;
     VerdictRay bestRay;
     float bestYaw = 0, bestPitch = 0, fallbackYaw = 0, fallbackPitch = 0;
-    int checks = 0, skipped = 0;
+    int checks = 0, skipped = 0, planeChecks = 0;
     for (int pass = 0; pass < 2 && !found; ++pass) {
         const float* steps = pass == 0 ? yawStepsA : yawStepsB;
         const int count = pass == 0 ? 13 : 12;
@@ -420,19 +466,25 @@ bool hookFan(PPCContext& ctx, uint8_t* base, uint32_t player, PPCFunc* verdict, 
                 verdict(trial, base);
                 if (int32_t(trial.r3.u32) > 0) {
                     if (surfaceBad()) continue;   // a ceiling, a floor, a roof's top or a listed surface: not a hook point
+                    const VerdictRay candRay = g_lastRay;   // the checks below cast more rays
                     int path = 1;
-                    if (pathCheck && checks < 16) {
+                    if (pathCheck && checks < 40) {
                         ++checks;
                         const float cand[3] = {loadFloat(player + 4416), loadFloat(player + 4420), loadFloat(player + 4424)};
                         path = pathClear(cand);
                     }
                     if (path == 0) {
                         ++skipped;
-                        if (!haveFallback) { haveFallback = true; fallbackYaw = yaw; fallbackPitch = pitch; }
-                        continue;  // keep going down the column
+                        continue;  // keep going down the column; a point whose way is blocked is never offered
+                    }
+                    if (planeCheck) {
+                        const float cand[3] = {loadFloat(player + 4416), loadFloat(player + 4420), loadFloat(player + 4424)};
+                        float pn[3];
+                        if (planeChecks >= 30 || !wallOk(yaw, pitch, cand, pn)) { ++s_rejPlane; ++planeChecks; continue; }
+                        ++planeChecks;
                     }
                     found = true;
-                    bestRay = g_lastRay;
+                    bestRay = candRay;
                     bestYaw = yaw;
                     bestPitch = pitch;
                     ctx = trial;  // the scan goes down from the top, so this is the highest reachable point of the column
@@ -478,13 +530,16 @@ bool hookFan(PPCContext& ctx, uint8_t* base, uint32_t player, PPCFunc* verdict, 
             verdict(trial, base);
             if (int32_t(trial.r3.u32) <= 0) continue;
             if (surfaceBad()) continue;
+            const VerdictRay climbRay = g_lastRay;
             const float np[3] = {loadFloat(player + 4416), loadFloat(player + 4420), loadFloat(player + 4424)};
             const float ex = np[0] - top[0], ey = np[1] - top[1], ez = np[2] - top[2];
-            if (np[1] > top[1] + 1.0f && std::sqrt(ex * ex + ey * ey + ez * ez) < 150.0f) {
+            float cn[3];
+            if (np[1] > top[1] + 1.0f && std::sqrt(ex * ex + ey * ey + ez * ez) < 150.0f && (!planeCheck || wallOk(bestYaw, p, np, cn)) &&
+                (!pathCheck || pathClear(np) != 0)) {
                 for (int i = 0; i < 3; ++i) top[i] = np[i];
                 topPitch = p;
                 accepted = trial;
-                bestRay = g_lastRay;
+                bestRay = climbRay;
                 for (int i = 0; i < 4; ++i) { keep[i] = load32(player + 4416 + 4 * i); keep[4 + i] = load32(player + 5200 + 4 * i); }
             }
         }

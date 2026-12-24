@@ -95,6 +95,8 @@ typedef struct TzPluginHooks {
     int (*hookRules)(float* maxNormalY, uint32_t* attrs, int max);
     // A white dot is drawn on the screen at this world position (the locked target): 1 = yes. (Added in v47.)
     int (*lockDot)(float* xyz);
+    // Spheres around hook points the player reported as wrong: up to max entries of (x, y, z, radius) are written to out; a point inside is refused. (Added in v50.)
+    int (*hookBans)(float* out, int max);
 } TzPluginHooks;
 
 #ifdef __cplusplus

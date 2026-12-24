@@ -393,3 +393,9 @@ animations), which is why the log is needed.
 ## v49
 
 - Guarda voltou ao comportamento anterior: `guard_fast`, `guard_cancel_stun`, `stun_max_ms` e `guard_hit_ms` desligados por padrão (o texto do combat.ini ainda trazia `guard_fast = true`, por isso o v48 não resolveu); `block_delay_ms` 90.
+
+## v50
+
+- Retícula: sem ponto de reserva com caminho bloqueado; todo ponto passa por (1) superfície (normal do motor, atributo, esferas banidas), (2) caminho livre do corpo (também depois de "subir até a borda"), (3) plano de 3 raios (`hook_plane_check`): três acertos próximos formam uma parede inclinada o bastante; teto, topo, aresta fina e galho são recusados.
+- Back agora bane uma esfera (`hook_ban_radius`, 600) em volta do marcador e escreve no log `hook_reject_pos = x y z r` para colar no ini (`hook_reject_pos = x y z r; x y z r`).
+- Novo hook de plugin `hookBans`; `hookAssist` bit 4 = plane check.
