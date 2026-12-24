@@ -74,9 +74,9 @@ struct Config {
     bool lockDot = true;                // a white dot on the locked target
     bool deflectFromGuard = true;       // the deflect window counts from the guard state (not from the LT press)
     bool guardFast = false;              // LT pressed standing or running: the guard state at once, not ~100 ms later
-    bool guardCancelStun = true;        // LT pressed in the stagger after a hit: the guard
-    int stunMaxMs = 450;                // the stagger states below end after this long
-    int guardHitMs = 250;               // the reaction to a blocked hit (state 4) ends after this long
+    bool guardCancelStun = false;        // LT pressed in the stagger after a hit: the guard
+    int stunMaxMs = 0;                // the stagger states below end after this long
+    int guardHitMs = 0;               // the reaction to a blocked hit (state 4) ends after this long
     std::vector<uint32_t> stunStates = {46, 49, 50};
     bool postureBar = true;             // posture bars on the screen (yours and your enemy's)
     int doorPeekMs = 300;               // hold the wall-hug button this long: also taps R3, the game's own look through a door gap (0 = off)
@@ -99,7 +99,7 @@ struct Config {
     float grappleRange = 1.5f;   // reach (aiming ray and hit distance)
     // Inputs
     bool lockOnLatch = false;    // tap RT to lock on, tap again to release (instead of holding)
-    int blockDelayMs = 110;       // LT must be held this long before the block starts (keeps LT + A, the long jump)
+    int blockDelayMs = 90;       // LT must be held this long before the block starts (keeps LT + A, the long jump)
     bool blockOnLt = true;       // LT alone blocks (the game wants LT + X)
     std::string rollButton = "none";  // one button for the roll (the game wants RB + A): y, back, ls, rs, none
     int rollMs = 170;
@@ -251,7 +251,7 @@ lock_on_latch = false
 ; window start the moment you block.
 block_on_lt = true
 ; The block starts only after LT has been held this long, so LT + A (long jump) still works.
-block_delay_ms = 110
+block_delay_ms = 90
 ; One button for the roll (the game wants RB + A, plus the left stick for the direction):
 ; y (replaces "recenter camera"), back, ls, rs, or none. The stick still picks the direction.
 roll_button = none
@@ -334,12 +334,12 @@ posture_system = false
 ; so the whole window can be used.
 deflect_from_guard = true
 ; LT pressed standing or running: the guard state starts at once.
-guard_fast = true
+guard_fast = false
 ; LT pressed in the stagger after a hit (states in stun_states): the guard starts at once. The stagger also ends after stun_max_ms,
 ; and the reaction to a blocked hit (state 4) after guard_hit_ms (0 = no limit).
-guard_cancel_stun = true
-stun_max_ms = 450
-guard_hit_ms = 250
+guard_cancel_stun = false
+stun_max_ms = 0
+guard_hit_ms = 0
 stun_states = 46, 49, 50
 ; A white dot on the locked-on target.
 lock_dot = true
