@@ -285,6 +285,13 @@ VerdictRay g_probeRay;   // ... of the point the marker shows
 // The wall's normal at the point the last probe chose (two more hits around it give a plane); valid only if both extra rays hit.
 float g_fanNormal[3] = {0, 0, 0};
 bool g_fanNormalOk = false;
+// A ray the plugin casts itself with the game's scene ray cast (sub_823DC650; ABI read from the [ray] log: r3 = a result buffer, r4 = 0,
+// r5 = 1, r6 = 0, v1 = start, v2 = end, each as (f32[0] = unused, f32[1] = z, f32[2] = y, f32[3] = x); the result buffer has the hit
+// at +0x00 (x, y, z), the surface attribute at +0x24 and the unit normal at +0x60). No 14.5-degree rule, no reach rule, no attribute rule:
+// only geometry. Defined after the override of that function.
+struct RawHit { float pos[3]; float normal[3]; float dist; uint32_t attr; };
+bool rawRay(PPCContext& ctx, uint8_t* base, const float* a, const float* b, RawHit* out);
+int g_rawState = 0;   // 0 = not tested yet, 1 = the ABI works (a vertical ray hits what is under the player), -1 = it does not
 bool hookFan(PPCContext& ctx, uint8_t* base, uint32_t player, PPCFunc* verdict, bool remember) {
     float a[3], b[3];
     loadVec3(kCamGlobalA, a);
@@ -382,7 +389,7 @@ bool hookFan(PPCContext& ctx, uint8_t* base, uint32_t player, PPCFunc* verdict, 
     // point, and then the same ray from the feet and from the head: an eave or a ledge that the chest ray passes can still
     // block the body, and a roof's tip is exactly where that happens. 1 = clear, 0 = blocked, -1 = cannot tell (the game's
     // test refuses a ray under 14.5 degrees up). If the rays do not start where assumed, the answer is always "clear".
-    auto pathClear = [&](const float* cand) -> int {
+    auto pathClear = [&](const float* cand, bool chestOnly = false) -> int {
         const float chest[3] = {loadFloat(player + 0x70), loadFloat(player + 0x74) + 120.0f, loadFloat(player + 0x78)};
         float d[3] = {cand[0] - chest[0], cand[1] - chest[1], cand[2] - chest[2]};
         const float dl = std::sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
@@ -394,6 +401,7 @@ bool hookFan(PPCContext& ctx, uint8_t* base, uint32_t player, PPCFunc* verdict, 
         if (!castRay(start, d, hit)) return 0;
         const float ex = hit[0] - cand[0], ey = hit[1] - cand[1], ez = hit[2] - cand[2];
         if (std::sqrt(ex * ex + ey * ey + ez * ez) >= 90.0f) return 0;
+        if (chestOnly) return 1;
         const float expected = dl - 45.0f;  // how far a ray parallel to the chest ray should go before it meets the wall
         for (float h : {-90.0f, 55.0f}) {   // feet (chest - 90) and head (chest + 55)
             const float s[3] = {start[0], start[1] + h, start[2]};
@@ -450,11 +458,191 @@ bool hookFan(PPCContext& ctx, uint8_t* base, uint32_t player, PPCFunc* verdict, 
     static const float yawStepsA[] = {0, 6, -6, 12, -12, 18, -18, 24, -24, 30, -30, 36, -36};
     static const float yawStepsB[] = {3, -3, 9, -9, 15, -15, 21, -21, 27, -27, 33, -33};
     const bool pathCheck = plugins::hookPathCheck();
+    if (plugins::hookEdgeMode() && g_rawState == 0) {   // does a ray of our own work? one straight down from the chest must hit the ground below
+        static int tries = 0;
+        const float sx = loadFloat(player + 0x70), sy = loadFloat(player + 0x74) + 60.0f, sz = loadFloat(player + 0x78);
+        const float a3[3] = {sx, sy, sz}, b3[3] = {sx, sy - 600.0f, sz};
+        RawHit h;
+        const bool ok = rawRay(ctx, base, a3, b3, &h) && std::fabs(h.pos[0] - sx) < 5.0f && std::fabs(h.pos[2] - sz) < 5.0f && h.pos[1] < sy &&
+                        h.normal[1] > 0.5f;
+        if (ok) {
+            g_rawState = 1;
+            logf("[ray] own rays work: a ray down from (%.0f, %.0f, %.0f) hit (%.1f, %.1f, %.1f), normal (%.2f, %.2f, %.2f), attribute 0x%X", sx, sy, sz, h.pos[0], h.pos[1], h.pos[2],
+                 h.normal[0], h.normal[1], h.normal[2], h.attr);
+        } else if (++tries >= 6) {
+            g_rawState = -1;
+            logf("[ray] own rays do not work (the ray down from the player gave (%.1f, %.1f, %.1f), normal (%.2f, %.2f, %.2f)): the old filters stay", h.pos[0], h.pos[1], h.pos[2],
+                 h.normal[0], h.normal[1], h.normal[2]);
+        }
+    }
+    const bool edgeMode = plugins::hookEdgeMode() && g_rawState > 0;
     bool found = false, haveFallback = false, usedFallback = false;
     VerdictRay bestRay;
     float bestYaw = 0, bestPitch = 0, fallbackYaw = 0, fallbackPitch = 0;
     int checks = 0, skipped = 0, planeChecks = 0;
-    for (int pass = 0; pass < 2 && !found; ++pass) {
+    if (edgeMode) {
+        // A hook point is the EDGE of something: the top of a wall or its cap, the tip of an eave. Lists of attributes, spheres and heights
+        // could not tell those from the middle of a wall or from an invisible box, and refused real eaves (the underside of a roof is a
+        // surface that faces down). So each candidate the game's verdict accepts is checked by the geometry around it, with rays of our own:
+        //  - the surface faces up (a floor, a roof's top): refused;
+        //  - a wall (faces sideways): first climbed to its top in half-degree steps; two horizontal rays at 30 and 65 units above the
+        //    point, toward the wall, must find nothing (if the wall goes on above the point it is the middle of a wall);
+        //  - the underside of something (faces down): an eave or a ledge only if the surface ends close by, toward the player (a ray up
+        //    from 50 or 90 units out finds nothing). A ceiling goes on and is refused.
+        // The first candidate of each column is the highest one; up to three candidates per column are judged, the rest of the column is
+        // under them. A judgement is kept for 4 s per 40-unit cell, and at most 6 new ones are made per search (the rest next time).
+        struct Cell { int32_t x, y, z; int8_t cls, ok; int64_t at; };
+        static std::vector<Cell> s_cells;
+        static int s_stats[6] = {};   // wall edge, mid-wall, eave edge, ceiling, up-facing, unjudged
+        static int s_edgeProbes = 0;
+        const int64_t clock = int64_t(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count());
+        int evalsLeft = 6;
+        auto edgeDecide = [&](const VerdictRay& r, const float* P) -> int {   // 1 = an edge, 0 = not, -1 = cannot tell
+            if (!r.valid) return -1;
+            const float nl = std::sqrt(r.normal[0] * r.normal[0] + r.normal[1] * r.normal[1] + r.normal[2] * r.normal[2]);
+            if (nl < 0.8f || nl > 1.2f) return -1;
+            const float nx = r.normal[0] / nl, ny = r.normal[1] / nl, nz = r.normal[2] / nl;
+            if (ny > 0.5f) { ++s_stats[4]; return 0; }
+            const int cls = ny < -0.5f ? 1 : 0;
+            const int32_t cx = int32_t(std::floor(P[0] / 40.0f)), cy = int32_t(std::floor(P[1] / 40.0f)), cz = int32_t(std::floor(P[2] / 40.0f));
+            for (const Cell& c : s_cells)
+                if (c.x == cx && c.y == cy && c.z == cz && c.cls == cls && clock - c.at < 4000) return c.ok;
+            if (evalsLeft <= 0) return 0;
+            --evalsLeft;
+            int ok = 0;
+            RawHit h;
+            if (cls == 0) {
+                const float nh = std::sqrt(nx * nx + nz * nz);
+                if (nh < 0.3f) return 0;
+                const float hx = nx / nh, hz = nz / nh;
+                ok = 1;
+                for (float up : {30.0f, 65.0f}) {
+                    const float s0[3] = {P[0] + hx * 60.0f, P[1] + up, P[2] + hz * 60.0f};
+                    const float e0[3] = {s0[0] - hx * 140.0f, s0[1], s0[2] - hz * 140.0f};
+                    if (rawRay(ctx, base, s0, e0, &h) && h.dist < 80.0f) { ok = 0; break; }   // the wall goes on above the point
+                }
+                ++s_stats[ok ? 0 : 1];
+            } else {
+                const float b0[3] = {P[0], P[1] - 30.0f, P[2]}, b1[3] = {P[0], P[1] + 40.0f, P[2]};
+                if (!rawRay(ctx, base, b0, b1, &h) || h.dist > 45.0f) {
+                    ok = -1;   // the surface is not where the verdict said: cannot tell
+                    ++s_stats[5];
+                } else {
+                    float ox = eye[0] - P[0], oz = eye[2] - P[2];
+                    float ol = std::sqrt(ox * ox + oz * oz);
+                    if (ol < 40.0f) { ox = -dx; oz = -dz; ol = std::sqrt(ox * ox + oz * oz); }   // right above the camera: use the view direction
+                    ox /= std::max(ol, 1.0f); oz /= std::max(ol, 1.0f);
+                    bool edge = false;
+                    for (float r2 : {50.0f, 90.0f}) {   // toward the player: does the underside go on?
+                        const float s0[3] = {P[0] + ox * r2, P[1] - 30.0f, P[2] + oz * r2};
+                        const float e0[3] = {s0[0], s0[1] + 70.0f, s0[2]};
+                        if (!rawRay(ctx, base, s0, e0, &h)) { edge = true; break; }
+                    }
+                    ok = edge ? 1 : 0;
+                    ++s_stats[edge ? 2 : 3];
+                }
+            }
+            if (s_cells.size() >= 256) s_cells.erase(s_cells.begin(), s_cells.begin() + 128);
+            s_cells.push_back({cx, cy, cz, int8_t(cls), int8_t(ok), clock});
+            return ok;
+        };
+        // Climb a candidate to the top of its column in half-degree steps (up to 2 degrees) while a point is still hit close to the last
+        // one and higher. The point the verdict stores in the player is left at the top one; `topCtx` is the context of that call.
+        auto climb = [&](float yaw, float pitch, const VerdictRay& first, PPCContext& topCtx, float* top, float& topPitch, VerdictRay& topRay) {
+            uint32_t keep[8];
+            for (int i = 0; i < 4; ++i) { keep[i] = load32(player + 4416 + 4 * i); keep[4 + i] = load32(player + 5200 + 4 * i); }
+            for (int i = 0; i < 3; ++i) top[i] = loadFloat(player + 4416 + 4 * i);
+            topPitch = pitch;
+            topRay = first;
+            for (float p = pitch + 0.5f * kDeg; p <= pitch + 2.0f * kDeg && p <= 75.0f * kDeg; p += 0.5f * kDeg) {
+                const float cp = std::cos(p);
+                const float dir2[3] = {cp * std::sin(yaw), std::sin(p), cp * std::cos(yaw)};
+                const float t2[3] = {eye[0] + dir2[0] * length, eye[1] + dir2[1] * length, eye[2] + dir2[2] * length};
+                storeVec3(targetAddr, t2);
+                PPCContext trial2 = ctx;
+                trial2.r3.u64 = player;
+                g_lastRay.valid = false;
+                verdict(trial2, base);
+                if (int32_t(trial2.r3.u32) <= 0) continue;
+                const float np[3] = {loadFloat(player + 4416), loadFloat(player + 4420), loadFloat(player + 4424)};
+                const float ex = np[0] - top[0], ey = np[1] - top[1], ez = np[2] - top[2];
+                if (np[1] > top[1] + 1.0f && std::sqrt(ex * ex + ey * ey + ez * ez) < 150.0f) {
+                    for (int i = 0; i < 3; ++i) top[i] = np[i];
+                    topPitch = p;
+                    topCtx = trial2;
+                    topRay = g_lastRay;
+                    for (int i = 0; i < 4; ++i) { keep[i] = load32(player + 4416 + 4 * i); keep[4 + i] = load32(player + 5200 + 4 * i); }
+                }
+            }
+            for (int i = 0; i < 4; ++i) { store32(player + 4416 + 4 * i, keep[i]); store32(player + 5200 + 4 * i, keep[4 + i]); }
+        };
+        for (int pass = 0; pass < 2 && !found; ++pass) {
+            const float* steps = pass == 0 ? yawStepsA : yawStepsB;
+            const int count = pass == 0 ? 13 : 12;
+            const float shift = pass == 0 ? 0.0f : kDeg;
+            for (int si = 0; si < count && !found; ++si) {
+                const float yawOff = steps[si] * kDeg;
+                if (std::fabs(yawOff) > halfYaw) continue;
+                const float yaw = yaw0 + yawOff;
+                int judged = 0;
+                for (float pitch = highPitch - shift; pitch >= lowPitch; pitch -= 2.0f * kDeg) {
+                    const float cp = std::cos(pitch);
+                    const float dir[3] = {cp * std::sin(yaw), std::sin(pitch), cp * std::cos(yaw)};
+                    const float t[3] = {eye[0] + dir[0] * length, eye[1] + dir[1] * length, eye[2] + dir[2] * length};
+                    storeVec3(targetAddr, t);
+                    PPCContext trial = ctx;
+                    trial.r3.u64 = player;
+                    g_lastRay.valid = false;
+                    verdict(trial, base);
+                    if (int32_t(trial.r3.u32) <= 0) continue;
+                    const VerdictRay first = g_lastRay;
+                    PPCContext topCtx = trial;
+                    float top[3], topPitch;
+                    VerdictRay topRay;
+                    climb(yaw, pitch, first, topCtx, top, topPitch, topRay);
+                    int d = edgeDecide(topRay, top);
+                    if (d != 0) {   // what the player reported with Back (small spheres) and the optional height limit still count
+                        for (int bi = 0; bi < banCount; ++bi) {
+                            if (bans[bi * 4 + 3] < 0.0f) { if (top[1] - loadFloat(player + 0x74) > bans[bi * 4]) { d = 0; break; } continue; }
+                            const float bx = top[0] - bans[bi * 4], by = top[1] - bans[bi * 4 + 1], bz = top[2] - bans[bi * 4 + 2];
+                            if (bx * bx + by * by + bz * bz < bans[bi * 4 + 3] * bans[bi * 4 + 3]) { d = 0; break; }
+                        }
+                    }
+                    if (d == 1 || d == -1) {   // an edge (or no way to tell): is the way there clear? the chest ray alone: the game's own zip does the collision
+                        if (pathCheck && checks < 40) {
+                            ++checks;
+                            if (pathClear(top, true) == 0) { ++skipped; d = 0; }
+                        }
+                    }
+                    if (d == 0) {
+                        if (++judged >= 3) break;
+                        continue;   // the rest of the column is lower: it is not an edge either, but a wall may sit under an eave
+                    }
+                    found = true;
+                    bestRay = topRay;
+                    bestYaw = yaw;
+                    bestPitch = topPitch;
+                    ctx = topCtx;
+                    break;
+                }
+            }
+        }
+        if (!remember && ++s_edgeProbes >= 400) {
+            logf("[hook] edge test, last %d probes: %d wall edges, %d mid-wall refused, %d eave edges, %d ceilings refused, %d up-facing refused, %d unjudged", s_edgeProbes,
+                 s_stats[0], s_stats[1], s_stats[2], s_stats[3], s_stats[4], s_stats[5]);
+            s_edgeProbes = 0;
+            for (int& v : s_stats) v = 0;
+        }
+        if (found) {   // the engine's own normal for the plugin (the end point of a pull is kept in front of the wall); an eave has none
+            const float nl = std::sqrt(bestRay.normal[0] * bestRay.normal[0] + bestRay.normal[1] * bestRay.normal[1] + bestRay.normal[2] * bestRay.normal[2]);
+            g_fanNormalOk = false;
+            if (bestRay.valid && nl > 0.8f && nl < 1.2f && std::fabs(bestRay.normal[1] / nl) <= 0.5f && !remember) {
+                for (int i = 0; i < 3; ++i) g_fanNormal[i] = bestRay.normal[i] / nl;
+                g_fanNormalOk = true;
+            }
+        }
+    }
+    for (int pass = 0; pass < 2 && !found && !edgeMode; ++pass) {
         const float* steps = pass == 0 ? yawStepsA : yawStepsB;
         const int count = pass == 0 ? 13 : 12;
         const float shift = pass == 0 ? 0.0f : kDeg;
@@ -518,7 +706,7 @@ bool hookFan(PPCContext& ctx, uint8_t* base, uint32_t player, PPCFunc* verdict, 
             ctx = trial;
         }
     }
-    if (found && !usedFallback) {
+    if (found && !usedFallback && !edgeMode) {
         // The scan goes up and down in steps of 2 degrees, which is 35-60 units on a wall 1000-1400 units away: the point can sit
         // that far below the real edge, and the end point is built from it. Climb in half-degree steps while a point is still hit
         // close to the last one and higher: that is the edge itself (a roof's tip, a ledge).
@@ -555,9 +743,9 @@ bool hookFan(PPCContext& ctx, uint8_t* base, uint32_t player, PPCFunc* verdict, 
         ctx = accepted;
         bestPitch = topPitch;
     }
-    g_fanNormalOk = false;
+    if (!edgeMode) g_fanNormalOk = false;
     g_fanRay = bestRay;
-    if (found && !usedFallback && !remember) {
+    if (found && !usedFallback && !remember && !edgeMode) {
         // The wall around the chosen point: one more hit to the side and one lower (1.5 degrees each) make a plane with it. The normal
         // lets the plugin end a pull in front of the wall instead of along it (a pull thrown sideways ended inside the wall).
         uint32_t keep[8];
@@ -615,7 +803,7 @@ bool hookFan(PPCContext& ctx, uint8_t* base, uint32_t player, PPCFunc* verdict, 
         g_hookAimAtMs = int64_t(std::chrono::duration_cast<std::chrono::milliseconds>(
             std::chrono::steady_clock::now().time_since_epoch()).count());
     }
-    if (!found && !remember) {   // nothing offered: say now and then what was refused (a missing marker where one was expected)
+    if (!found && !remember && !edgeMode) {   // nothing offered: say now and then what was refused (a missing marker where one was expected)
         static int missLogs = 0;
         static int64_t lastMiss = 0;
         const int64_t t = int64_t(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count());
@@ -699,6 +887,33 @@ static void rayStudy(PPCContext& ctx, uint8_t* base) {
     }
     logf("[ray]   -> r3 %u, result buffer:%s", ctx.r3.u32 & 0xFF, words);
 }
+
+namespace {
+// The plugin's own ray (see RawHit): a copy of the caller's context, a result buffer reserved on the guest stack above the callee's frame, the
+// ray in v1 (start) and v2 (end). Returns whether it hit anything; `out` is the hit (position, unit normal, distance from the start, attribute).
+bool rawRay(PPCContext& ctx, uint8_t* base, const float* a, const float* b, RawHit* out) {
+    PPCContext rc = ctx;
+    const uint32_t buf = (ctx.r1.u32 - 0x300u) & ~0xFu;   // [buf, buf + 0x100): above the callee's frame, below the caller's
+    rc.r1.u64 = buf;
+    for (uint32_t i = 0; i < 0x100; i += 4) store32(buf + i, 0);
+    rc.r3.u64 = buf;
+    rc.r4.u64 = 0;
+    rc.r5.u64 = 1;
+    rc.r6.u64 = 0;
+    rc.v1.f32[0] = 10.0f; rc.v1.f32[1] = a[2]; rc.v1.f32[2] = a[1]; rc.v1.f32[3] = a[0];
+    rc.v2.f32[0] = 10.0f; rc.v2.f32[1] = b[2]; rc.v2.f32[2] = b[1]; rc.v2.f32[3] = b[0];
+    for (int i = 0; i < 4; ++i) rc.v0.f32[i] = rc.v2.f32[i] - rc.v1.f32[i];
+    __imp__sub_823DC650(rc, base);
+    const bool hit = (rc.r3.u32 & 0xFF) != 0;
+    if (out) {
+        for (int i = 0; i < 3; ++i) { out->pos[i] = hit ? loadFloat(buf + 4 * i) : b[i]; out->normal[i] = hit ? loadFloat(buf + 0x60 + 4 * i) : 0.0f; }
+        out->attr = hit ? load32(buf + 0x24) : 0;
+        const float dx = out->pos[0] - a[0], dy = out->pos[1] - a[1], dz = out->pos[2] - a[2];
+        out->dist = std::sqrt(dx * dx + dy * dy + dz * dz);
+    }
+    return hit;
+}
+}  // namespace
 
 TZ_OVERRIDE(82363860) {
     // The fan only runs while the hook macro is active; other aimed items (shurikens...) keep the game's own verdict.

@@ -20,6 +20,8 @@ bool hookAssist();
 // The plugin asked the hook point search to check that the way from the character to the point is clear (hookAssist bit 1).
 bool hookPathCheck();
 bool hookPlaneCheck();
+// The hook point search judges each candidate by the geometry around it (edges) instead of lists of attributes, spheres and heights (hookAssist bit 8).
+bool hookEdgeMode();
 // The plugin's rules for hook points (maxNormalY 1 and no attributes when there is none): returns how many attributes.
 int hookRules(float* maxNormalY, uint32_t* attrs, int max);
 float motionSeconds(int motion);

@@ -180,6 +180,11 @@ bool hookPathCheck() {
         if (p.hookAssist && (p.hookAssist() & 2)) return true;
     return false;
 }
+bool hookEdgeMode() {
+    for (const auto& p : all())
+        if (p.hookAssist && (p.hookAssist() & 8)) return true;
+    return false;
+}
 bool hookPlaneCheck() {
     for (const auto& p : all())
         if (p.hookAssist && (p.hookAssist() & 4)) return true;

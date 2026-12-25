@@ -121,8 +121,9 @@ struct Config {
     float hookMaxNormalY = 0.5f;     // the hook point's surface must be a wall: |normal.y| above this (ceilings, floors, roof tops) is refused; 1 = off
     std::vector<float> hookRejectPos;       // (x, y, z, radius) spheres: hook points inside are refused
     float hookMaxHeight = 0.0f;             // hook points higher than this above the player's feet are refused (0 = off); the 3 reports so far were 426-472 up
-    float hookBanRadius = 600.0f;           // radius of the sphere a Back report bans
-    bool hookPlaneCheck = true;             // every point must sit on a real wall: three nearby hits make a plane, steep enough
+    float hookBanRadius = 150.0f;           // radius of the sphere a Back report bans (v53: 600, which hid whole walls)
+    bool hookPlaneCheck = false;            // old filter (edge mode off): every point must sit on a real wall: three nearby hits make a plane
+    bool hookEdgeMode = true;               // a hook point must be an EDGE: the top of a wall, the tip of an eave (judged with rays of the plugin's own)
     std::vector<uint32_t> hookRejectAttrs;  // surface attribute words (all their bits set) whose points are refused (trees, ...); see [hook-surface] in the log
     bool hookFling = false;          // button held when the hook ends: fling off along the stick (removed by default in v44)
     bool hookCoast = false;          // (default off in v44)           // after arriving the player is handed over in a short hop (the game's gravity), not dropped
@@ -353,12 +354,15 @@ lock_dot = true
 hook_reject_attr =
 ; Spheres (x y z radius; ...) where no hook point is allowed (invisible walls, trees). The Back button adds one around the marker for the session
 ; and writes "[hook-bad]" in the log with the numbers to paste here.
-hook_reject_pos = -2099 395 1931 400; -949 507 2680 400; -191 507 2450 400; 38 553 1588 400; -138 293 -53 400
-hook_ban_radius = 600
+hook_reject_pos =
+hook_ban_radius = 150
 ; highest hook point above the character's feet (0 = no limit)
 hook_max_height = 0
 ; every marker point is checked on three nearby hits: they must form a wall (not a ceiling, an edge or a thin object)
-hook_plane_check = true
+hook_plane_check = false
+; v54: a hook point has to be an edge (the top of a wall, the tip of an eave), judged by rays the plugin casts itself; the lists above (attributes,
+; spheres, height, plane) are only used when this is false or when the own rays do not work (the log says so).
+hook_edge_mode = true
 ; In the air the hop at the arrival made the character flick up and slide off; false keeps it at the point instead.
 hook_coast_air = false
 hook_coast_forward = 220
@@ -516,6 +520,7 @@ void load() {
         else if (key == "hook_max_height") c.hookMaxHeight = std::clamp(parseFloat(value, c.hookMaxHeight), 0.0f, 3000.0f);
         else if (key == "hook_ban_radius") c.hookBanRadius = std::clamp(parseFloat(value, c.hookBanRadius), 50.0f, 3000.0f);
         else if (key == "hook_plane_check") c.hookPlaneCheck = parseBool(value, c.hookPlaneCheck);
+        else if (key == "hook_edge_mode") c.hookEdgeMode = parseBool(value, c.hookEdgeMode);
         else if (key == "hook_fling") c.hookFling = parseBool(value, c.hookFling);
         else if (key == "hook_coast") c.hookCoast = parseBool(value, c.hookCoast);
         else if (key == "hook_coast_air") c.hookCoastAir = parseBool(value, c.hookCoastAir);
@@ -1674,36 +1679,43 @@ void nativeFrame(uint32_t pl, double dt) {
                  loadFloat(pl + 0xD88), loadFloat(pl + 0xD60), loadFloat(pl + 0xD64), loadFloat(pl + 0xD68), loadFloat(pl + 0xDA0), loadFloat(pl + 0xDA4));
         }
     }
-    {   // discovery: the skip below writes +0x10E8 but the zip still starts at about 2 s, so something else counts the throw state's time.
-        // The floats of the player's block are compared 0.24 s apart; the ones that grew by about the elapsed time (in ms or in s) are listed.
-        static float snapA[64];
+    {   // discovery: the skip below writes +0x10E8 but the zip still starts at about 2 s, so something else counts the throw state's time. The v36 look
+        // at 0x1080..0x117F (floats) found nothing, so now 0x1000..0x13FF is compared 0.24 s apart, as floats and as integers; the fields that grew by
+        // about the elapsed time (in ms or in s) are listed, and so are the ones that count down.
+        static uint32_t snapA[256];
         static bool haveA = false, reported = false;
         static double tA = 0.0;
         static int reports = 0;
         if (st != 34) { haveA = false; reported = false; }
         else if (reports < 3) {
             if (!haveA) {
-                for (int i = 0; i < 64; ++i) snapA[i] = loadFloat(pl + 0x1080 + 4 * i);
+                for (int i = 0; i < 256; ++i) snapA[i] = load32(pl + 0x1000 + 4 * i);
                 tA = g_pull.nativeT;
                 haveA = true;
             } else if (!reported && g_pull.nativeT - tA >= 0.24) {
                 reported = true;
                 ++reports;
                 const double el = g_pull.nativeT - tA;
-                char list[512];
+                char list[640];
                 int len = 0;
                 list[0] = 0;
-                for (int i = 0; i < 64 && len < 440; ++i) {
-                    const uint32_t at = 0x1080 + 4 * i;
+                for (int i = 0; i < 256 && len < 560; ++i) {
+                    const uint32_t at = 0x1000 + 4 * i;
                     if (at == 0x10E8) continue;
-                    const float b = loadFloat(pl + at);
-                    if (!std::isfinite(b) || !std::isfinite(snapA[i])) continue;
-                    const double dl = double(b) - snapA[i];
-                    if ((dl > el * 600.0 && dl < el * 1500.0) || (dl > el * 0.6 && dl < el * 1.5))
-                        len += std::snprintf(list + len, sizeof(list) - size_t(len), " +0x%X %.2f->%.2f", unsigned(at), snapA[i], b);
+                    const uint32_t ub = load32(pl + at);
+                    float fa, fb;
+                    std::memcpy(&fa, &snapA[i], 4);
+                    std::memcpy(&fb, &ub, 4);
+                    const double di = double(int64_t(ub) - int64_t(snapA[i]));
+                    const bool intGrew = std::fabs(di) > el * 600.0 && std::fabs(di) < el * 1500.0 && ub < 100000000u && snapA[i] < 100000000u;
+                    const bool floatGrew = std::isfinite(fa) && std::isfinite(fb) && std::fabs(fb) < 1.0e7f && std::fabs(fa) < 1.0e7f &&
+                                           ((std::fabs(double(fb) - fa) > el * 600.0 && std::fabs(double(fb) - fa) < el * 1500.0) ||
+                                            (std::fabs(double(fb) - fa) > el * 0.6 && std::fabs(double(fb) - fa) < el * 1.5));
+                    if (intGrew) len += std::snprintf(list + len, sizeof(list) - size_t(len), " +0x%X int %u->%u", unsigned(at), snapA[i], ub);
+                    else if (floatGrew) len += std::snprintf(list + len, sizeof(list) - size_t(len), " +0x%X float %.2f->%.2f", unsigned(at), fa, fb);
                 }
-                logf("[hook-native] throw state discovery after %.2f s: +0x10E8 = %.1f (was %.1f), step counter +0x1224 = %u; fields that grew by about the elapsed time:%s",
-                     el, loadFloat(pl + 0x10E8), snapA[(0x10E8 - 0x1080) / 4], load32(pl + 0x1224), len ? list : " none");
+                logf("[hook-native] throw state discovery 2 after %.2f s: +0x10E8 = %.1f, step counter +0x1224 = %u; fields that moved by about the elapsed time:%s",
+                     el, loadFloat(pl + 0x10E8), load32(pl + 0x1224), len ? list : " none");
             }
         }
     }
@@ -2108,7 +2120,7 @@ int hookBans(float* out, int max) {
     for (size_t i = 0; i + 3 < g_bannedPos.size(); i += 4) if (n < max) { for (int k = 0; k < 4; ++k) out[n * 4 + k] = g_bannedPos[i + k]; ++n; }
     return n;
 }
-int hookAssist() { return config().enabled && config().hookAssist ? (1 | (config().hookPathCheck ? 2 : 0) | (config().hookPlaneCheck ? 4 : 0)) : 0; }  // bit 1: path check
+int hookAssist() { return config().enabled && config().hookAssist ? (1 | (config().hookPathCheck ? 2 : 0) | (config().hookPlaneCheck ? 4 : 0) | (config().hookEdgeMode ? 8 : 0)) : 0; }  // bit 1: path check, 2: path, 4: plane, 8: edge mode
 
 uint16_t g_rawButtons = 0;  // the pad as the game's player pressed it, before this filter changed it
 void filterPad(TzPad* pad) {

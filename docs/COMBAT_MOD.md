@@ -412,3 +412,29 @@ animations), which is why the log is needed.
 
 - Removida a regra padrão `hook_reject_attr = 0x500/0xFFFFFF00`: no log a classe 0x5xx recusava ~22 mil pontos (paredes legítimas da área inicial). Ficam só as esferas de `hook_reject_pos`.
 - Novo diagnóstico `[hook-miss]`: quando a busca não oferece ponto, a cada 1,5 s (até 60 linhas) o log diz quantos pontos foram recusados por motivo (normal horizontal, atributo, área banida, plano, caminho bloqueado) e a primeira superfície recusada, com atributo, normal e posição.
+
+## v54: the hook marker judged by geometry (edges), not by lists
+Why the lists failed (from the v53 log and report): of the "nothing offered" lines, the dominant reason was "banned area/height" (up to 173 candidates per
+search): the five default spheres (radius 400) and the Back bans (radius 600) covered the very wall (x about -2100..-2139, y 400-610) where the ground
+hooks of the earlier logs had worked. "horizontal" came second (1603 refusals): the points the verdict gives for the underside of an eave, or of a
+gate roof like the one in the photo, face down, and the "walls only" rule refused all of them. Both rules were written against real problems (markers
+on ceilings, in the sky, in the middle of a wall) but cut real hooks too.
+- A hook point is now an EDGE, judged with rays the plugin casts itself (`rawRay`: the game's scene ray cast, ABI from the [ray] log in COLLISION_NOTES.md;
+  nothing about the 14.5-degree or reach rules of the verdict, no attribute rules). The verdict still supplies the candidates (its reach and its own
+  rules), each candidate is first climbed to the top of its column in half-degree steps, then:
+  - the surface faces up (a floor, a roof's top): refused;
+  - a wall (faces sideways): two horizontal rays toward it, 30 and 65 units above the point, must find nothing close (the wall must not go on above the point:
+    that is the middle of a wall, or of an invisible box);
+  - the underside of something (faces down): an eave or ledge only if the surface ends within 50-90 units toward the player (a ray up from there finds nothing);
+    a ceiling goes on and is refused.
+  Up to three candidates per column are judged; each judgement is kept for 4 s per 40-unit cell and at most 6 new ones are made per search.
+- Before any of that the plugin checks that its own rays work: a ray straight down from the player must hit the ground under it at the same x/z. The log says
+  `[ray] own rays work: ...` or `[ray] own rays do not work ...` (then the old filters of v53 stay in use). `hook_edge_mode = false` also brings them back.
+- Removed: the default `hook_reject_pos` spheres; `hook_ban_radius` is 150 (was 600); `hook_plane_check` is false (it failed on thin eaves, edges, by design);
+  the body check (feet and head rays) is dropped in edge mode: only the chest ray, since the game's own zip does the collision now.
+  The Back button and `hook_max_height` still apply in edge mode.
+- The wall's normal for the plugin comes straight from the engine's result (not from three extra rays) in edge mode.
+- Log: `[hook] edge test, last 400 probes: N wall edges, N mid-wall refused, N eave edges, N ceilings refused, N up-facing refused, N unjudged`. If the marker is
+  missing where it should be, those numbers say which rule refused it; "unjudged" counts eave candidates whose surface the baseline ray could not find (they are accepted).
+- `[hook-native] throw state discovery 2`: the v36 look at +0x1080..+0x117F found no clock ("none" in the v53 log), so the comparison now covers +0x1000..+0x13FF as floats
+  and integers.
