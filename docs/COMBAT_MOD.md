@@ -403,3 +403,7 @@ animations), which is why the log is needed.
 ## v51
 
 - `hook_max_height = 400`: pontos de gancho mais de 400 acima dos pés são recusados (os 3 reports do Back no log estavam 426–472 acima, em atributos diferentes: caixa de colisão alta invisível). 0 desliga.
+
+## v52
+
+- `hook_max_height` voltou a 0 (desligado): o limite de 400 recusava também bordas de telhado legítimas e deixava o marcador no meio da parede. Os pontos errados reportados com Back entram como esferas fixas em `hook_reject_pos` (raio 400).

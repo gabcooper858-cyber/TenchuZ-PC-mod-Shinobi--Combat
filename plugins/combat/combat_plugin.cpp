@@ -120,7 +120,7 @@ struct Config {
     float hookRopeSpeed = 4000.0f;   // ground: the throw lasts until the hook has reached the point at this speed (units/s)
     float hookMaxNormalY = 0.5f;     // the hook point's surface must be a wall: |normal.y| above this (ceilings, floors, roof tops) is refused; 1 = off
     std::vector<float> hookRejectPos;       // (x, y, z, radius) spheres: hook points inside are refused
-    float hookMaxHeight = 400.0f;           // hook points higher than this above the player's feet are refused (0 = off); the 3 reports so far were 426-472 up
+    float hookMaxHeight = 0.0f;             // hook points higher than this above the player's feet are refused (0 = off); the 3 reports so far were 426-472 up
     float hookBanRadius = 600.0f;           // radius of the sphere a Back report bans
     bool hookPlaneCheck = true;             // every point must sit on a real wall: three nearby hits make a plane, steep enough
     std::vector<uint32_t> hookRejectAttrs;  // surface attribute words (all their bits set) whose points are refused (trees, ...); see [hook-surface] in the log
@@ -353,10 +353,10 @@ lock_dot = true
 hook_reject_attr = 0x500/0xFFFFFF00
 ; Spheres (x y z radius; ...) where no hook point is allowed (invisible walls, trees). The Back button adds one around the marker for the session
 ; and writes "[hook-bad]" in the log with the numbers to paste here.
-hook_reject_pos =
+hook_reject_pos = -2099 395 1931 400; -949 507 2680 400; -191 507 2450 400; 38 553 1588 400; -138 293 -53 400
 hook_ban_radius = 600
 ; highest hook point above the character's feet (0 = no limit)
-hook_max_height = 400
+hook_max_height = 0
 ; every marker point is checked on three nearby hits: they must form a wall (not a ceiling, an edge or a thin object)
 hook_plane_check = true
 ; In the air the hop at the arrival made the character flick up and slide off; false keeps it at the point instead.
