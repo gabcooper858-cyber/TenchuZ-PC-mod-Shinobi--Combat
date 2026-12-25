@@ -455,3 +455,12 @@ on ceilings, in the sky, in the middle of a wall) but cut real hooks too.
 - A guarda/deflect do plugin não é mais aplicada ao outro jogador; o outro jogador não conta mais como inimigo na barra de postura por bloqueio.
 - Log: `[players] local character is X (global Y)` na troca; as linhas periódicas marcam `= LOCAL`.
 - Não testado em partida a dois.
+
+## v57: modo seguro em rede (`net_safe`)
+
+- Evidência dos logs de uma partida a dois (anfitrião e cliente, os dois lados): o gancho no chão parava no estado 34 até o tempo limite de 5 s sempre que o jogador era o **cliente** (nos dois logs: o amigo como cliente, e o dono como cliente depois de trocarem o anfitrião); como anfitrião tudo funcionava (gancho no ar, estado 35, e depois o gancho no chão do amigo chegando ao estado 35). Nunca havia dois atores de jogador na lista (`[players]`), então o problema não era o ponteiro global.
+- Causa provável: o mod escreve estado e posição no personagem (estado 34/35, posição na puxada própria, estados da guarda rápida, caminhada ao mirar). Na rede o personagem pertence ao jogo de rede: no cliente o estado forçado não avança.
+- `net::playActive()` (runtime/kernel/imports_net.cpp): verdadeiro quando pacotes do jogo (UDP 11000) passaram nos últimos 3 s; exposto ao plugin como `TzPluginApi::netPlay`.
+- Com `net_safe = true` (padrão) e partida em rede: o gancho usa a macro de botões do jogo (R3 de mira, depois LB) em vez do arremesso/puxada própria; sem caminhada ao mirar (o analógico fica com o jogo); guarda rápida, corte de atordoamento e tetos de atordoamento não forçam estado. Entradas (LT bloqueia, lock-on, câmera, espiada) seguem iguais. Log: `[net-safe] ...` na troca.
+- Não mexe nos multiplicadores (corrida, pulo, dano): valem para quem tem o mod; para evitar diferença entre máquinas os dois jogadores devem usar a mesma versão e o mesmo `combat.ini`.
+- Não testado em partida a dois.

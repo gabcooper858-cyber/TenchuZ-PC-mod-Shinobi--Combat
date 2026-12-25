@@ -48,6 +48,8 @@ typedef struct TzPluginApi {
     int (*hookSurface)(uint32_t* attr, float* normal3, float* hit3);
     // The actor of this machine's character (in a network game it may not be the game's global *0x82B58A58). 0 = none. Check `size`.
     uint32_t (*localPlayer)(void);
+    // 1 while a network game is running (the title's game packets seen in the last 3 s), 0 offline. Check `size`.
+    int (*netPlay)(void);
 } TzPluginApi;
 
 typedef struct TzPostureEnemy { float x, y, z, fill, maxLife; } TzPostureEnemy;

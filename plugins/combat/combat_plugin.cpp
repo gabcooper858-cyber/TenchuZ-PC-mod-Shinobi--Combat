@@ -146,6 +146,7 @@ struct Config {
     bool hideAimView = true;     // during the one-button hook the camera stays in third person (no first-person flash)
     bool disableR3 = false;      // swallow R3 (the first-person view; it also blocks aiming the hook)
     // Over-the-shoulder camera
+    bool netSafe = true;             // in a network game the mod stops forcing states and positions (the network owns them): the game's own hook through the buttons, no aim walk
     bool aimWalk = true;             // in the aim view the left stick walks slowly (the game keeps the character still there)
     float aimWalkSpeed = 110.0f;     // units per second at full stick
     bool aimShoulder = true;         // first-person aim (hold Y with no door / R3) shows an over-the-shoulder zoom instead; the aim stays
@@ -275,6 +276,9 @@ hook_button = lb2
 ; is the same). The door peek keeps its own camera. aim_shoulder_distance / _offset / _height tune it; the side follows camera_shoulder_offset.
 aim_shoulder = true
 ; While aiming the left stick walks slowly (aim_walk_speed units/s at full stick) and is not sent to the game; the right stick is untouched.
+; In a network game the mod stops forcing states and positions (the network owns the characters): the hook goes through the game's own
+; buttons (aim view, then fire) instead of the mod's own throw and pull, and there is no aim walk. false = the mod behaves as offline.
+net_safe = true
 aim_walk = true
 aim_walk_speed = 110
 aim_shoulder_distance = 150
@@ -444,6 +448,7 @@ void load() {
         else if (key == "landing_stagger_height") c.landingStaggerHeight = parseFloat(value, c.landingStaggerHeight);
         else if (key == "grapple_speed") c.grappleSpeed = parseFloat(value, c.grappleSpeed);
         else if (key == "grapple_range") c.grappleRange = parseFloat(value, c.grappleRange);
+        else if (key == "net_safe") c.netSafe = parseBool(value, c.netSafe);
         else if (key == "aim_walk") c.aimWalk = parseBool(value, c.aimWalk);
         else if (key == "aim_walk_speed") c.aimWalkSpeed = std::clamp(parseFloat(value, c.aimWalkSpeed), 0.0f, 400.0f);
         else if (key == "aim_shoulder") c.aimShoulder = parseBool(value, c.aimShoulder);
@@ -914,7 +919,18 @@ float lockTurnStick() {
     return std::fabs(v) < 0.3f ? (v < 0 ? -0.3f : 0.3f) : v;
 }
 
-bool api_ok() { return g_api && g_api->setState; }
+// A network game is running (the title's game packets seen in the last 3 s) and net_safe is on. The game's network code owns the
+// characters then: what the mod writes into one (state, position) is lost, ignored or, worse, wrong on the other machine. The
+// features that force a state or a position stand down; the input-level ones (blocking on LT, the hook through the game's buttons,
+// the camera, the lock-on) stay.
+bool netSafeNow() {
+    static std::atomic<bool> was{false};
+    const Config& c = config();
+    const bool on = c.enabled && c.netSafe && g_api && g_api->size >= offsetof(TzPluginApi, netPlay) + sizeof(g_api->netPlay) && g_api->netPlay && g_api->netPlay();
+    if (on != was.exchange(on)) logf("[net-safe] %s", on ? "network game: no forced states or positions (the hook goes through the game's own buttons, no aim walk)" : "no network game: all features back");
+    return on;
+}
+bool api_ok() { return g_api && g_api->setState && !netSafeNow(); }
 
 // Multiplayer study: the mod acts on the global player (*0x82B58A58). With two players the local character may be another actor of the
 // list. Every 2 s (60 lines at most) every player-type actor is logged with its state and position, next to the global pointer, so a log
@@ -1050,7 +1066,7 @@ void applyFrame() {
         }
     }
     if (!g_pullActive.load()) steer(p, c, dt);
-    if (c.aimWalk && !g_pullActive.load() && nowMs() - g_aimAt.load() < 150 && load32(p + 0x1220) != 45 && dt > 0.0) {   // slow walk while aiming
+    if (c.aimWalk && !netSafeNow() && !g_pullActive.load() && nowMs() - g_aimAt.load() < 150 && load32(p + 0x1220) != 45 && dt > 0.0) {   // slow walk while aiming
         const float sx = g_stickX, sy = g_stickY, mag = std::min(1.0f, std::sqrt(sx * sx + sy * sy));
         if (mag > 0.15f) {
             const float fx = g_aimForward[0], fz = g_aimForward[1], rx = fz, rz = -fx;
@@ -2027,7 +2043,7 @@ void hookMacro(TzPad* pad, const Config& c) {
         down = (pad->buttons & bit) != 0;
         if (down) pad->buttons &= ~bit;
     }
-    if (down && phase == 0 && player() && c.hookOwnAir) { startPull(); down = false; }  // the plugin's own pull, ground and air
+    if (down && phase == 0 && player() && c.hookOwnAir && !netSafeNow()) { startPull(); down = false; }  // the plugin's own pull, ground and air
     if (down && !prev && phase == 0 && player()) {
         const uint32_t st = playerState();
         g_hookHideView = true;  // third-person view on the ground and in the air
@@ -2191,7 +2207,7 @@ void filterPad(TzPad* pad) {
         }
         backPrev = back;
     }
-    if (c.aimWalk && nowMs() - g_aimAt.load() < 150) { pad->leftX = 0; pad->leftY = 0; }   // the aim view: the left stick walks (applyFrame), the game does not see it
+    if (c.aimWalk && !netSafeNow() && nowMs() - g_aimAt.load() < 150) { pad->leftX = 0; pad->leftY = 0; }   // the aim view: the left stick walks (applyFrame), the game does not see it
     const bool r3Hook = hookButtonBit(c.hookButton) == 0x0080;
     if (c.disableR3 && !r3Hook) pad->buttons &= ~uint16_t(0x0080);
 

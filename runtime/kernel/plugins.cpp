@@ -1,4 +1,5 @@
 #include "kernel/plugins.h"
+#include "net/session.h"
 
 #include "host/settings.h"
 #include "kernel/cheats.h"
@@ -90,6 +91,7 @@ void loadAll() {
     api.hookNormal = &plugins::probedHookNormal;
     api.hookSurface = &plugins::probedHookSurface;
     api.localPlayer = &plugins::localPlayer;
+    api.netPlay = +[]() -> int { return net::playActive() ? 1 : 0; };
     g_modsDir = host::modsDirectory().string();
     api.modsDirUtf8 = g_modsDir.c_str();
 
