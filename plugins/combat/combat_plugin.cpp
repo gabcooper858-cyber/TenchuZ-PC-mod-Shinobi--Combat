@@ -350,7 +350,7 @@ lock_dot = true
 ; Surface attributes (hex, comma separated) to refuse: a point is refused when its attribute has all the bits of an entry. Press Back while a
 ; wrong marker is shown: the log gets a [hook-bad] line with its attribute and a sphere around it is banned until the game closes. The log lists each surface attribute the marker meets as
 ; [hook-surface] attribute 0x... at (x, y, z): find the attribute of a tree or of the start area there and list it here.
-hook_reject_attr = 0x500/0xFFFFFF00
+hook_reject_attr =
 ; Spheres (x y z radius; ...) where no hook point is allowed (invisible walls, trees). The Back button adds one around the marker for the session
 ; and writes "[hook-bad]" in the log with the numbers to paste here.
 hook_reject_pos = -2099 395 1931 400; -949 507 2680 400; -191 507 2450 400; 38 553 1588 400; -138 293 -53 400

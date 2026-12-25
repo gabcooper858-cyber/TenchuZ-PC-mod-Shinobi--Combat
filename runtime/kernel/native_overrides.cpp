@@ -314,23 +314,26 @@ bool hookFan(PPCContext& ctx, uint8_t* base, uint32_t player, PPCFunc* verdict, 
     const int banCount = plugins::hookBans(bans, 24);   // (x, y, z, radius) spheres
     const bool planeCheck = plugins::hookPlaneCheck();
     static int s_rejHoriz = 0, s_rejAttr = 0, s_seenAttrs = 0, s_rejPlane = 0, s_rejPos = 0;
+    const int h0 = s_rejHoriz, a0 = s_rejAttr, p0 = s_rejPos, pl0 = s_rejPlane;
+    VerdictRay sample; const char* sampleWhy = nullptr;   // the first refused surface of this search, for the "[hook-miss]" line
+    auto note = [&](const char* why) { if (!sampleWhy) { sample = g_lastRay; sampleWhy = why; } };
     static uint32_t s_seen[48];
     auto surfaceBad = [&]() -> bool {   // the verdict just accepted a point: is its surface one to refuse?
         const VerdictRay& r = g_lastRay;
         if (!r.valid) return false;
         const float nl = std::sqrt(r.normal[0] * r.normal[0] + r.normal[1] * r.normal[1] + r.normal[2] * r.normal[2]);
         const bool normalOk = nl > 0.8f && nl < 1.2f;
-        if (normalOk && maxNormalY < 1.0f && std::fabs(r.normal[1]) / nl > maxNormalY) { ++s_rejHoriz; return true; }
+        if (normalOk && maxNormalY < 1.0f && std::fabs(r.normal[1]) / nl > maxNormalY) { ++s_rejHoriz; note("horizontal"); return true; }
         for (int i = 0; i < banCount; ++i) {
             if (bans[i * 4 + 3] < 0.0f) {   // a height limit above the player's feet
-                if (r.hit[1] - loadFloat(player + 0x74) > bans[i * 4]) { ++s_rejPos; return true; }
+                if (r.hit[1] - loadFloat(player + 0x74) > bans[i * 4]) { ++s_rejPos; note("height"); return true; }
                 continue;
             }
             const float bx = r.hit[0] - bans[i * 4], by = r.hit[1] - bans[i * 4 + 1], bz = r.hit[2] - bans[i * 4 + 2];
-            if (bx * bx + by * by + bz * bz < bans[i * 4 + 3] * bans[i * 4 + 3]) { ++s_rejPos; return true; }
+            if (bx * bx + by * by + bz * bz < bans[i * 4 + 3] * bans[i * 4 + 3]) { ++s_rejPos; note("banned area"); return true; }
         }
         for (int i = 0; i + 1 < rejectCount; i += 2)
-            if (rejectAttrs[i] && (r.attr & rejectAttrs[i]) == rejectAttrs[i + 1]) { ++s_rejAttr; return true; }   // masked value
+            if (rejectAttrs[i] && (r.attr & rejectAttrs[i]) == rejectAttrs[i + 1]) { ++s_rejAttr; note("attribute"); return true; }   // masked value
         bool seen = false;
         for (int i = 0; i < s_seenAttrs; ++i) seen = seen || s_seen[i] == r.attr;
         if (!seen && s_seenAttrs < 48) {
@@ -479,12 +482,13 @@ bool hookFan(PPCContext& ctx, uint8_t* base, uint32_t player, PPCFunc* verdict, 
                     }
                     if (path == 0) {
                         ++skipped;
+                        if (!sampleWhy) { sample = candRay; sampleWhy = "way blocked"; }
                         continue;  // keep going down the column; a point whose way is blocked is never offered
                     }
                     if (planeCheck) {
                         const float cand[3] = {loadFloat(player + 4416), loadFloat(player + 4420), loadFloat(player + 4424)};
                         float pn[3];
-                        if (planeChecks >= 30 || !wallOk(yaw, pitch, cand, pn)) { ++s_rejPlane; ++planeChecks; continue; }
+                        if (planeChecks >= 30 || !wallOk(yaw, pitch, cand, pn)) { ++s_rejPlane; ++planeChecks; if (!sampleWhy) { sample = candRay; sampleWhy = "not a wall (plane)"; } continue; }
                         ++planeChecks;
                     }
                     found = true;
@@ -610,6 +614,18 @@ bool hookFan(PPCContext& ctx, uint8_t* base, uint32_t player, PPCFunc* verdict, 
         g_hookAimDir[2] = cp * std::cos(bestYaw);
         g_hookAimAtMs = int64_t(std::chrono::duration_cast<std::chrono::milliseconds>(
             std::chrono::steady_clock::now().time_since_epoch()).count());
+    }
+    if (!found && !remember) {   // nothing offered: say now and then what was refused (a missing marker where one was expected)
+        static int missLogs = 0;
+        static int64_t lastMiss = 0;
+        const int64_t t = int64_t(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count());
+        const int refused = (s_rejHoriz - h0) + (s_rejAttr - a0) + (s_rejPos - p0) + (s_rejPlane - pl0) + skipped;
+        if (refused > 0 && missLogs < 60 && t - lastMiss > 1500) {
+            lastMiss = t; ++missLogs;
+            logf("[hook-miss] nothing offered, refused: %d horizontal, %d attribute, %d banned area/height, %d plane, %d blocked way; first: %s attr 0x%X normal (%.2f, %.2f, %.2f) at (%.0f, %.0f, %.0f), player (%.0f, %.0f, %.0f)",
+                 s_rejHoriz - h0, s_rejAttr - a0, s_rejPos - p0, s_rejPlane - pl0, skipped, sampleWhy ? sampleWhy : "-", sample.attr, sample.normal[0], sample.normal[1], sample.normal[2],
+                 sample.hit[0], sample.hit[1], sample.hit[2], loadFloat(player + 0x70), loadFloat(player + 0x74), loadFloat(player + 0x78));
+        }
     }
     storeVec3(targetAddr, target);
     return found;

@@ -407,3 +407,8 @@ animations), which is why the log is needed.
 ## v52
 
 - `hook_max_height` voltou a 0 (desligado): o limite de 400 recusava também bordas de telhado legítimas e deixava o marcador no meio da parede. Os pontos errados reportados com Back entram como esferas fixas em `hook_reject_pos` (raio 400).
+
+## v53
+
+- Removida a regra padrão `hook_reject_attr = 0x500/0xFFFFFF00`: no log a classe 0x5xx recusava ~22 mil pontos (paredes legítimas da área inicial). Ficam só as esferas de `hook_reject_pos`.
+- Novo diagnóstico `[hook-miss]`: quando a busca não oferece ponto, a cada 1,5 s (até 60 linhas) o log diz quantos pontos foram recusados por motivo (normal horizontal, atributo, área banida, plano, caminho bloqueado) e a primeira superfície recusada, com atributo, normal e posição.
