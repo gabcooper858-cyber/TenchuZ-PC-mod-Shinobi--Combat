@@ -399,3 +399,7 @@ animations), which is why the log is needed.
 - Retícula: sem ponto de reserva com caminho bloqueado; todo ponto passa por (1) superfície (normal do motor, atributo, esferas banidas), (2) caminho livre do corpo (também depois de "subir até a borda"), (3) plano de 3 raios (`hook_plane_check`): três acertos próximos formam uma parede inclinada o bastante; teto, topo, aresta fina e galho são recusados.
 - Back agora bane uma esfera (`hook_ban_radius`, 600) em volta do marcador e escreve no log `hook_reject_pos = x y z r` para colar no ini (`hook_reject_pos = x y z r; x y z r`).
 - Novo hook de plugin `hookBans`; `hookAssist` bit 4 = plane check.
+
+## v51
+
+- `hook_max_height = 400`: pontos de gancho mais de 400 acima dos pés são recusados (os 3 reports do Back no log estavam 426–472 acima, em atributos diferentes: caixa de colisão alta invisível). 0 desliga.

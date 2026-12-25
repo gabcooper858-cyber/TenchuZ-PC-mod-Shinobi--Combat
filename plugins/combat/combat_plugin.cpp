@@ -120,6 +120,7 @@ struct Config {
     float hookRopeSpeed = 4000.0f;   // ground: the throw lasts until the hook has reached the point at this speed (units/s)
     float hookMaxNormalY = 0.5f;     // the hook point's surface must be a wall: |normal.y| above this (ceilings, floors, roof tops) is refused; 1 = off
     std::vector<float> hookRejectPos;       // (x, y, z, radius) spheres: hook points inside are refused
+    float hookMaxHeight = 400.0f;           // hook points higher than this above the player's feet are refused (0 = off); the 3 reports so far were 426-472 up
     float hookBanRadius = 600.0f;           // radius of the sphere a Back report bans
     bool hookPlaneCheck = true;             // every point must sit on a real wall: three nearby hits make a plane, steep enough
     std::vector<uint32_t> hookRejectAttrs;  // surface attribute words (all their bits set) whose points are refused (trees, ...); see [hook-surface] in the log
@@ -354,6 +355,8 @@ hook_reject_attr = 0x500/0xFFFFFF00
 ; and writes "[hook-bad]" in the log with the numbers to paste here.
 hook_reject_pos =
 hook_ban_radius = 600
+; highest hook point above the character's feet (0 = no limit)
+hook_max_height = 400
 ; every marker point is checked on three nearby hits: they must form a wall (not a ceiling, an edge or a thin object)
 hook_plane_check = true
 ; In the air the hop at the arrival made the character flick up and slide off; false keeps it at the point instead.
@@ -510,6 +513,7 @@ void load() {
                 else tok += value[i];
             }
         }
+        else if (key == "hook_max_height") c.hookMaxHeight = std::clamp(parseFloat(value, c.hookMaxHeight), 0.0f, 3000.0f);
         else if (key == "hook_ban_radius") c.hookBanRadius = std::clamp(parseFloat(value, c.hookBanRadius), 50.0f, 3000.0f);
         else if (key == "hook_plane_check") c.hookPlaneCheck = parseBool(value, c.hookPlaneCheck);
         else if (key == "hook_fling") c.hookFling = parseBool(value, c.hookFling);
@@ -2099,6 +2103,7 @@ int hookBans(float* out, int max) {
     const Config& c = config();
     if (!c.enabled) return 0;
     int n = 0;
+    if (c.hookMaxHeight > 0.0f && max > 0) { out[0] = c.hookMaxHeight; out[1] = out[2] = 0.0f; out[3] = -1.0f; n = 1; }   // radius -1: a height limit
     for (size_t i = 0; i + 3 < c.hookRejectPos.size(); i += 4) if (n < max) { for (int k = 0; k < 4; ++k) out[n * 4 + k] = c.hookRejectPos[i + k]; ++n; }
     for (size_t i = 0; i + 3 < g_bannedPos.size(); i += 4) if (n < max) { for (int k = 0; k < 4; ++k) out[n * 4 + k] = g_bannedPos[i + k]; ++n; }
     return n;

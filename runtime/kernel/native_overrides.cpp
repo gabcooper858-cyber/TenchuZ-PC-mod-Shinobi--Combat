@@ -322,6 +322,10 @@ bool hookFan(PPCContext& ctx, uint8_t* base, uint32_t player, PPCFunc* verdict, 
         const bool normalOk = nl > 0.8f && nl < 1.2f;
         if (normalOk && maxNormalY < 1.0f && std::fabs(r.normal[1]) / nl > maxNormalY) { ++s_rejHoriz; return true; }
         for (int i = 0; i < banCount; ++i) {
+            if (bans[i * 4 + 3] < 0.0f) {   // a height limit above the player's feet
+                if (r.hit[1] - loadFloat(player + 0x74) > bans[i * 4]) { ++s_rejPos; return true; }
+                continue;
+            }
             const float bx = r.hit[0] - bans[i * 4], by = r.hit[1] - bans[i * 4 + 1], bz = r.hit[2] - bans[i * 4 + 2];
             if (bx * bx + by * by + bz * bz < bans[i * 4 + 3] * bans[i * 4 + 3]) { ++s_rejPos; return true; }
         }
