@@ -78,8 +78,7 @@ uint8_t load8(uint32_t address) { return *memory->host<uint8_t>(address); }
 
 // The local player while one exists (hideout or mission), else 0.
 uint32_t player() {
-    const uint32_t p = load32(0x82B58A58);
-    return p && load32(p) == 0x82023BC0 ? p : 0;
+    return plugins::localPlayer();
 }
 // Players are types 0x1000-0x1003 (the damage routine's own test).
 bool playerType(uint32_t object) { return object && (load32(object + 0xA0) & 0x1000); }
@@ -262,7 +261,7 @@ TZ_OVERRIDE(822D8C20) {
         if (playerType(target)) {
             if (enabled(kInfiniteHealth)) ctx.f1.f64 = 0.0;
         } else if (enabled(kOneHitKills) && ctx.f1.f64 > 0.0) {
-            const uint32_t attacker = ctx.r5.u32, p = load32(0x82B58A58);
+            const uint32_t attacker = ctx.r5.u32, p = plugins::localPlayer();
             const uint32_t type = attacker ? load32(attacker + 0xA0) : 0;
             const bool byPlayer = (type & 0x1000) || ((type & 0x10000) && p && load32(attacker + 0xCC) == load32(p + 0x9C));
             if (byPlayer) ctx.f1.f64 = 10000.0;

@@ -3,10 +3,12 @@
 #include "host/settings.h"
 #include "kernel/cheats.h"
 #include "kernel/kernel.h"
+#include "kernel/local_player.h"
 #include "kernel/motion_info.h"
 #include "kernel/plugin_api.h"
 
 #include <algorithm>
+#include <atomic>
 #include <filesystem>
 #include <mutex>
 #include <string>
@@ -87,6 +89,7 @@ void loadAll() {
     api.motionSeconds = &plugins::motionSeconds;
     api.hookNormal = &plugins::probedHookNormal;
     api.hookSurface = &plugins::probedHookSurface;
+    api.localPlayer = &plugins::localPlayer;
     g_modsDir = host::modsDirectory().string();
     api.modsDirUtf8 = g_modsDir.c_str();
 
@@ -111,7 +114,22 @@ const std::vector<TzPluginHooks>& all() {
     return g_plugins;
 }
 
+localplayer::State g_local;              // written by the camera (game thread) only
+std::atomic<uint32_t> g_localChosen{0};  // read from any thread
+
 }  // namespace
+
+uint32_t localPlayer() {
+    localplayer::State s;
+    s.chosen = g_localChosen.load(std::memory_order_relaxed);
+    return localplayer::get([](uint32_t a) { return tz::load32(a); }, s);
+}
+void noteGameCamera(const float* eye, const float* target) {
+    const auto load = [](uint32_t a) { return tz::load32(a); };
+    const bool changed = localplayer::noteCamera(load, g_local, eye, target);
+    g_localChosen.store(g_local.chosen, std::memory_order_relaxed);
+    if (changed) logf("[players] local character is %08X (global %08X), by the camera", g_local.chosen, tz::load32(localplayer::kGlobal));
+}
 
 void applyFrame() {
     for (const auto& p : all())

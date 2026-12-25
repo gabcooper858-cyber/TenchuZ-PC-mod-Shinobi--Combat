@@ -438,3 +438,20 @@ on ceilings, in the sky, in the middle of a wall) but cut real hooks too.
   missing where it should be, those numbers say which rule refused it; "unjudged" counts eave candidates whose surface the baseline ray could not find (they are accepted).
 - `[hook-native] throw state discovery 2`: the v36 look at +0x1080..+0x117F found no clock ("none" in the v53 log), so the comparison now covers +0x1000..+0x13FF as floats
   and integers.
+
+## v55
+
+- LB duplo (gancho) não funcionava com a câmera que não é a de seguimento comum (câmera do lock-on, câmera empurrada por parede, câmera do mouse): o plugin a tratava como primeira pessoa e deixava o LB passar. Agora só conta como primeira pessoa quando o olho está a menos de 200 do personagem (`g_headDist`). O log escreve `[hook] LB double tap ignored: ...` quando ainda ignora o toque.
+
+## v55: estudo do multijogador
+
+- Relato: no multijogador só o anfitrião consegue usar os comandos do mod. Hipótese: o plugin age no ponteiro global do jogador (`*0x82B58A58`), que no cliente pode ser o personagem do outro jogador.
+- Novo log `[players]` a cada 2 s (até 60 linhas): ponteiro global, todos os atores de tipo jogador (ponteiro, estado, posição, vida) e o analógico/botões do controle local. Rodar uma partida a dois e mandar o `TenchuZ.log` das DUAS máquinas; o ator que se mexe com o controle local é o que o mod deveria usar.
+- Sem mudança de comportamento ainda.
+
+## v56: multijogador, o mod age no personagem desta máquina
+- `runtime/kernel/local_player.h`: com dois ou mais atores de jogador, o local é o que está sob o alvo da câmera do jogo (15 quadros seguidos e pelo menos 40 unidades mais perto que o atual). Com um só jogador nada muda (ponteiro global).
+- Plugin, gancho/retícula do runtime e cheats usam essa escolha (`TzPluginApi::localPlayer`).
+- A guarda/deflect do plugin não é mais aplicada ao outro jogador; o outro jogador não conta mais como inimigo na barra de postura por bloqueio.
+- Log: `[players] local character is X (global Y)` na troca; as linhas periódicas marcam `= LOCAL`.
+- Não testado em partida a dois.

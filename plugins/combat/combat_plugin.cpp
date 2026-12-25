@@ -587,7 +587,9 @@ void storeFloat(uint32_t address, float value) {
     store32(address, bits);
 }
 
+// This machine's character. The game decides (kernel/local_player.h); the global is the fallback for an older game.
 uint32_t player() {
+    if (g_api && g_api->size >= offsetof(TzPluginApi, localPlayer) + sizeof(void*) && g_api->localPlayer) return g_api->localPlayer();
     const uint32_t p = load32(0x82B58A58);
     return p && load32(p) == 0x82023BC0 ? p : 0;
 }
@@ -614,7 +616,7 @@ std::mutex g_postureMutex;
 
 // The nearest living enemy within maxDist of the player (the AI list), or 0.
 uint32_t nearestEnemy(float maxDist) {
-    const uint32_t p = load32(0x82B58A58);
+    const uint32_t p = player();
     if (!p) return 0;
     const float px = loadFloat(p + 0x70), pz = loadFloat(p + 0x78);
     uint32_t best = 0;
@@ -914,9 +916,39 @@ float lockTurnStick() {
 
 bool api_ok() { return g_api && g_api->setState; }
 
+// Multiplayer study: the mod acts on the global player (*0x82B58A58). With two players the local character may be another actor of the
+// list. Every 2 s (60 lines at most) every player-type actor is logged with its state and position, next to the global pointer, so a log
+// from each machine shows which actor moves with the local pad.
+uint16_t g_rawButtons = 0;  // the pad as the game's player pressed it, before this filter changed it
+std::atomic<int> g_padLeftX{0}, g_padLeftY{0};
+void playersStudy() {
+    static int64_t last = 0;
+    static int lines = 0;
+    const int64_t t = nowMs();
+    if (t - last < 2000 || lines >= 60) return;
+    last = t;
+    const uint32_t g = load32(0x82B58A58);
+    const uint32_t count = std::min<uint32_t>(load32(0x82B58E6C), 64);
+    int players = 0;
+    std::string list;
+    char buf[160];
+    for (uint32_t i = 0; i < count; ++i) {
+        const uint32_t e = load32(0x82B57930 + 4 * i);
+        if (!e || !playerType(e)) continue;
+        ++players;
+        std::snprintf(buf, sizeof buf, " [%08X%s%s state %u pos (%.0f, %.0f, %.0f) life %.0f]", e, e == g ? " = global" : "", e == player() ? " = LOCAL" : "", load32(e + 0x1220),
+                      loadFloat(e + 0x70), loadFloat(e + 0x74), loadFloat(e + 0x78), loadFloat(e + 0x118C));
+        list += buf;
+    }
+    if (players < 2 && lines > 0) return;   // a single player: said once
+    ++lines;
+    logf("[players] global %08X, %d player actor(s) of %u:%s | pad: buttons %04X left (%d, %d)", g, players, count, list.c_str(), g_rawButtons, g_padLeftX.load(), g_padLeftY.load());
+}
+
 void applyFrame() {
     const Config& c = config();
     if (!c.enabled) return;
+    playersStudy();
     const int64_t now = nowMs();
     const double dt = g_lastFrameMs ? std::min<double>(0.1, (now - g_lastFrameMs) / 1000.0) : 0.0;
     g_lastFrameMs = now;
@@ -945,11 +977,11 @@ void applyFrame() {
     {   // The game's own guard gauge of every enemy: a drop is a block (or a hit). It feeds the posture bar even
         // when the guard-break hook does not report it.
         static std::map<uint32_t, float> lastGauge;
-        const uint32_t pl = load32(0x82B58A58);
+        const uint32_t pl = player();
         const uint32_t count = std::min<uint32_t>(load32(0x82B58E6C), 64);
         for (uint32_t i = 0; i < count; ++i) {
             const uint32_t e = load32(0x82B57930 + 4 * i);
-            if (!e || e == pl) continue;
+            if (!e || e == pl || playerType(e)) continue;   // the other player is not an enemy
             const float gauge = loadFloat(e + kGauge);
             auto [it, fresh] = lastGauge.try_emplace(e, gauge);
             if (!fresh) {
@@ -1059,7 +1091,7 @@ void adjustDamage(uint32_t target, uint32_t attacker, double* damagePtr) {
     if (!c.enabled || !target || damage <= 0.0 || damage >= 1000.0) return;  // heals and stealth kills untouched
     if (playerType(target)) {
         damage *= c.damageTaken;
-        if (g_guardHeld.load() && c.wideGuard > 0.0f) damage *= 1.0 - c.wideGuard;  // a forgiving guard
+        if (target == player() && g_guardHeld.load() && c.wideGuard > 0.0f) damage *= 1.0 - c.wideGuard;  // a forgiving guard
         if (attacker) {
             const uint32_t at = load32(attacker + 0xA0);
             if (!(at & 0x1000) && !(at & 0x10000)) noteEnemy(attacker);
@@ -1067,7 +1099,7 @@ void adjustDamage(uint32_t target, uint32_t attacker, double* damagePtr) {
         dropPosture(target, damage * c.postureOnHitPlayer);
         return;
     }
-    const uint32_t p = load32(0x82B58A58);
+    const uint32_t p = player();
     const uint32_t type = attacker ? load32(attacker + 0xA0) : 0;
     const bool byPlayer = (type & 0x1000) || ((type & 0x10000) && p && load32(attacker + 0xCC) == load32(p + 0x9C));
     if (byPlayer) {
@@ -1082,6 +1114,8 @@ double adjustGuardGauge(uint32_t character, double gauge) {
     const Config& c = config();
     if (!c.enabled || !character) return gauge;
     const bool isPlayer = playerType(character);
+    // Network game: the other player's guard is decided by their own machine (our LT and gauge history are not theirs).
+    if (isPlayer && character != player()) return gauge;
     // Gauge before the hit: tracked per frame for the player; read from the character otherwise
     // (the game stores the new value after this test).
     const double before = isPlayer ? double(g_playerGaugeBefore.load()) : double(loadFloat(character + kGauge));
@@ -1131,7 +1165,8 @@ int g_hookPhase = 0;              // the one-button hook's phase (0 idle), set b
 bool g_hookHideView = false;      // that hook started on the ground: keep the third-person view
 float g_thirdPerson[8];           // the last third-person camera handed out (eye, target)
 bool g_haveThirdPerson = false;
-bool g_firstPerson = false;       // the camera is not a follow camera (first-person aim)
+bool g_firstPerson = false;       // the camera is at the head and is not a follow camera (first-person aim)
+float g_headDist = 0.0f;          // eye to player distance of the last camera that was not the plain follow camera
 
 void adjustCamera(float* eye, float* target) {
     const Config& c = config();
@@ -1161,6 +1196,10 @@ void adjustCamera(float* eye, float* target) {
         // Not a follow camera. A first-person aim view (eye at the head, not the door peek) becomes an over-the-shoulder zoom.
         static int64_t zoomT0 = 0;
         const float headDist = std::sqrt((eye[0] - position[0]) * (eye[0] - position[0]) + (eye[1] - position[1]) * (eye[1] - position[1]) + (eye[2] - position[2]) * (eye[2] - position[2]));
+        g_headDist = headDist;
+        // A camera that is not the plain follow camera but sits far from the player (the lock-on camera, a camera pushed in by a wall,
+        // a mouse-driven camera) is a third-person view: LB double taps for the hook must keep working there (v55).
+        if (headDist > 200.0f) g_firstPerson = false;
         const uint32_t ps = load32(p + 0x1220);
         const bool aim = c.aimShoulder && (ps == 0 || ps == 6 || ps == 7) && !g_pullActive.load() && headDist < 260.0f && away > 0.001f && g_haveThirdPerson;
         if (!aim) {
@@ -1957,6 +1996,10 @@ void hookMacro(TzPad* pad, const Config& c) {
         switch (st) {
         case Idle:
             if (lb && !g_firstPerson && phase == 0) { st = Held1; tMark = now; pad->buttons &= ~uint16_t(0x0100); }
+            else if (lb && g_firstPerson) {
+                static int64_t notedAt = 0;
+                if (now - notedAt > 3000) { notedAt = now; logf("[hook] LB double tap ignored: the camera counts as first person (eye %.0f from the player)", g_headDist); }
+            }
             break;
         case Held1:
             if (lb) {
@@ -2122,12 +2165,13 @@ int hookBans(float* out, int max) {
 }
 int hookAssist() { return config().enabled && config().hookAssist ? (1 | (config().hookPathCheck ? 2 : 0) | (config().hookPlaneCheck ? 4 : 0) | (config().hookEdgeMode ? 8 : 0)) : 0; }  // bit 1: path check, 2: path, 4: plane, 8: edge mode
 
-uint16_t g_rawButtons = 0;  // the pad as the game's player pressed it, before this filter changed it
 void filterPad(TzPad* pad) {
     const Config& c = config();
     g_stickX = std::clamp(pad->leftX / 32767.0f, -1.0f, 1.0f);
     g_stickY = std::clamp(pad->leftY / 32767.0f, -1.0f, 1.0f);
     g_rawButtons = pad->buttons;
+    g_padLeftX = pad->leftX;
+    g_padLeftY = pad->leftY;
     {   // Back = "this hook marker is wrong": log the surface it sits on and ban its attribute for the rest of the session
         static bool backPrev = false;
         const bool back = (pad->buttons & 0x0020) != 0 && c.wallButton != "back";
@@ -2300,7 +2344,7 @@ double landingStaggerHeight(double original) {
 }  // namespace
 
 TZ_EXPORT int TzPluginInit(const TzPluginApi* api, TzPluginHooks* hooks) {
-    if (!api || api->version != TZ_PLUGIN_API_VERSION || api->size < sizeof(TzPluginApi)) return 1;
+    if (!api || api->version != TZ_PLUGIN_API_VERSION || api->size < offsetof(TzPluginApi, localPlayer)) return 1;
     g_api = api;
     load();
     hooks->name = "Shinobi Combat";

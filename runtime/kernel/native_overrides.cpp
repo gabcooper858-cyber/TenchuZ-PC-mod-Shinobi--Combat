@@ -868,7 +868,7 @@ static void rayStudy(PPCContext& ctx, uint8_t* base) {
     dumpV(0, ctx.v0); dumpV(1, ctx.v1); dumpV(2, ctx.v2); dumpV(3, ctx.v3); dumpV(4, ctx.v4); dumpV(5, ctx.v5);
     dumpV(6, ctx.v6); dumpV(7, ctx.v7); dumpV(8, ctx.v8); dumpV(9, ctx.v9); dumpV(10, ctx.v10); dumpV(11, ctx.v11);
     dumpV(12, ctx.v12); dumpV(13, ctx.v13); dumpV(62, ctx.v62); dumpV(63, ctx.v63);
-    const uint32_t player = load32(0x82B58A58);
+    const uint32_t player = plugins::localPlayer();
     logf("[ray] call %d caller %08X r3 %08X r4 %u r5 %u r6 %u | player (%.0f, %.0f, %.0f) camera eye (%.0f, %.0f, %.0f) target (%.0f, %.0f, %.0f) | in:%s",
          logged, caller, out, ctx.r4.u32, ctx.r5.u32, ctx.r6.u32, player ? loadFloat(player + 0x70) : 0.0f, player ? loadFloat(player + 0x74) : 0.0f,
          player ? loadFloat(player + 0x78) : 0.0f, g_shownCamera[0], g_shownCamera[1], g_shownCamera[2], g_shownCamera[4], g_shownCamera[5],
@@ -1024,7 +1024,7 @@ void hookAssistProbe(PPCContext& ctx, uint8_t* base) {
     }
     bool changed = false;
     if (++frame % 4 == 0) {
-        const uint32_t player = load32(0x82B58A58);
+        const uint32_t player = plugins::localPlayer();
         bool available = false;
         if (player) {
             const uint32_t state = load32(player + 0x1220);
@@ -1067,14 +1067,14 @@ void hookAssistProbe(PPCContext& ctx, uint8_t* base) {
         static const bool trace = traceEnabled("hook");
         static int traceFrames = 0;
         if (trace && ++traceFrames % 30 == 0) {
-            const uint32_t pl = load32(0x82B58A58);
+            const uint32_t pl = plugins::localPlayer();
             logf("[hook] point (%.0f, %.0f, %.0f) eye (%.0f, %.0f, %.0f) target (%.0f, %.0f, %.0f) player (%.0f, %.0f, %.0f) "
                  "side %d -> screen %s tan (%.3f, %.3f)", point[0], point[1], point[2], g_shownCamera[0], g_shownCamera[1],
                  g_shownCamera[2], g_shownCamera[4], g_shownCamera[5], g_shownCamera[6], pl ? loadFloat(pl + 0x70) : 0.0f,
                  pl ? loadFloat(pl + 0x74) : 0.0f, pl ? loadFloat(pl + 0x78) : 0.0f, plugins::rightSign(), has ? "yes" : "no", tx, ty);
         }
         {   // how far the point is, and how far the hook reaches (the plugin scales the game's squared reach constant)
-            const uint32_t pl = load32(0x82B58A58);
+            const uint32_t pl = plugins::localPlayer();
             const float reach2 = loadFloat(0x820242BC);
             float dist = -1.0f;
             if (pl) {
@@ -1100,10 +1100,11 @@ TZ_OVERRIDE(823E1328) {
             CameraSteps& steps = it->second;
             float shown[8];
             for (int i = 0; i < 8; ++i) shown[i] = steps.previous[i] + (steps.current[i] - steps.previous[i]) * steps.fraction;
+            plugins::noteGameCamera(shown, shown + 4);
             plugins::adjustCamera(shown, shown + 4);  // plugins (Shinobi Combat): shoulder camera
             {   // While the hook is aimed or thrown the view looks along the fan direction that found the point,
                 // so the game's own throw (which follows the view) goes to the marked wall or ledge.
-                const uint32_t pl = load32(0x82B58A58);
+                const uint32_t pl = plugins::localPlayer();
                 const uint32_t st = pl ? load32(pl + 0x1220) : 0;
                 const int64_t nowMs = int64_t(std::chrono::duration_cast<std::chrono::milliseconds>(
                     std::chrono::steady_clock::now().time_since_epoch()).count());
@@ -1127,7 +1128,7 @@ TZ_OVERRIDE(823E1328) {
             {   // A motion the plugin asked for: the game's own animation call, made on the game's thread.
                 const int newState = g_stateRequest.exchange(-1);
                 if (newState >= 0) {
-                    const uint32_t player = load32(0x82B58A58);
+                    const uint32_t player = plugins::localPlayer();
                     PPCFunc* setState = player ? PPC_LOOKUP_FUNC(base, 0x822CAA18) : nullptr;
                     if (setState) {
                         PPCContext call = ctx;
@@ -1138,7 +1139,7 @@ TZ_OVERRIDE(823E1328) {
                     }
                 }
                 const int motion = g_motionRequest.exchange(-1);
-                const uint32_t pl = motion >= 0 ? load32(0x82B58A58) : 0;
+                const uint32_t pl = motion >= 0 ? plugins::localPlayer() : 0;
                 PPCFunc* play = pl ? PPC_LOOKUP_FUNC(base, 0x822CBAF8) : nullptr;
                 if (play) {
                     PPCContext call = ctx;

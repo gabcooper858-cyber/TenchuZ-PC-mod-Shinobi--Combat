@@ -46,6 +46,8 @@ typedef struct TzPluginApi {
     int (*hookNormal)(float* out3);
     // The surface of the point the hook marker shows: attribute word, unit normal, hit position. 1 = filled in, 0 = no marker. Check `size`.
     int (*hookSurface)(uint32_t* attr, float* normal3, float* hit3);
+    // The actor of this machine's character (in a network game it may not be the game's global *0x82B58A58). 0 = none. Check `size`.
+    uint32_t (*localPlayer)(void);
 } TzPluginApi;
 
 typedef struct TzPostureEnemy { float x, y, z, fill, maxLife; } TzPostureEnemy;

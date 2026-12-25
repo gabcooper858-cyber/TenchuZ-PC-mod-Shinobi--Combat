@@ -8,6 +8,10 @@
 namespace tz::plugins {
 
 void applyFrame();
+// The actor of this machine's character (kernel/local_player.h), 0 when there is none.
+uint32_t localPlayer();
+// The game's own gameplay camera, before plugins move it: tells which player actor is the local one.
+void noteGameCamera(const float* eye, const float* target);
 void noteInput(uint8_t leftTrigger);
 void adjustDamage(uint32_t target, uint32_t attacker, double& damage);
 double adjustGuardGauge(uint32_t character, double gauge);
