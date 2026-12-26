@@ -102,6 +102,9 @@ hdr_highlights = 100
 ; Filter that enlarges the game image to a larger window: bicubic (sharper) or bilinear.
 ; An internal resolution above the window size is always averaged down (no shimmer).
 upscale_filter = bicubic
+; The brightness curve the game sets for the console's video output (dark areas a little
+; brighter, as on a TV with a console). false: the picture without it, as before v0.5.4.
+console_gamma = true
 
 [graphics]
 ; Ambient occlusion: soft shadows in corners, under eaves and around objects standing on
@@ -146,6 +149,9 @@ vibrance = 0
 haze = 0
 haze_distance = 6000
 haze_color = #4A5C80
+; Light sources: brightness of the light that lanterns, candles and lamps cast on walls and
+; floors, in percent (0 = their light off, 100 = the original, up to 300).
+light_sources = 100
 
 [audio]
 ; Master volume in percent, and mute.
@@ -186,6 +192,43 @@ file_mods = true
 ; Applies the next time the player model loads (hideout, mission).
 play_as =
 
+[cheats]
+; Trainer cheats, as in Esc > Cheats. Multiplayer starts with all of them off.
+; no damage from attacks or poison
+health = false
+; any hit by you kills
+onehit = false
+; guards never see you
+invisible = false
+; enemies hear no noise
+silent = false
+; using an item does not use it up
+items = false
+; poison wears off at once
+poison = false
+; blocking never breaks your guard
+guard = false
+; jumps go twice as high
+jump = false
+; you run 75% faster
+run = false
+; falls are half as fast, for everyone
+gravity = false
+; the grappling hook pulls twice as fast
+zip = false
+; the grappling hook reaches twice as far
+grapple = false
+; no stagger after a high landing
+landing = false
+; buying costs nothing
+shopping = false
+; every mission ends with the top score
+rank = false
+; detections do not count against your score
+stealth = false
+; the ninja's outfit is hidden
+nude = false
+
 [input]
 mouse_sensitivity = 1.0
 invert_mouse_y = false
@@ -194,6 +237,12 @@ rumble = 100
 ; Buttons shown in the game's hints and tutorials: auto (the controller in use), xbox,
 ; playstation or nintendo.
 button_prompts = auto
+; Each stick's own dead zone (percent, 0-50; 0 = the game's own only) and sensitivity
+; (percent, 50-200; 100 = the original). Also for the touch sticks on Android.
+left_stick_deadzone = 0
+left_stick_sensitivity = 100
+right_stick_deadzone = 0
+right_stick_sensitivity = 100
 ; Android only: on-screen touch controls. auto = shown until a controller is used (back on the
 ; next touch), on, off. touch_opacity = how visible they are, in percent (20-100).
 touch_controls = auto
@@ -319,6 +368,7 @@ void apply(Settings& settings, const std::string& section, const std::string& ke
             else if (key == "hdr_paper_white_nits") settings.hdrPaperWhiteNits = automatic(std::stoi(value), 80, 1000);
             else if (key == "hdr_highlights") settings.hdrHighlights = std::clamp(std::stoi(value), 0, 200);
             else if (key == "upscale_filter") settings.upscaleBicubic = value != "bilinear";
+            else if (key == "console_gamma") settings.consoleGamma = parseBool(value);
         } else if (section == "graphics") {
             if (key == "ambient_occlusion") settings.ambientOcclusion = parseBool(value);
             else if (key == "ao_strength") settings.aoStrength = std::clamp(std::stoi(value), 0, 200);
@@ -340,6 +390,7 @@ void apply(Settings& settings, const std::string& section, const std::string& ke
             else if (key == "saturation") settings.saturation = std::clamp(std::stoi(value), 0, 200);
             else if (key == "vibrance") settings.vibrance = std::clamp(std::stoi(value), 0, 100);
             else if (key == "haze") settings.haze = std::clamp(std::stoi(value), 0, 100);
+            else if (key == "light_sources") settings.lightSources = std::clamp(std::stoi(value), 0, 300);
             else if (key == "haze_distance") settings.hazeDistance = std::clamp(std::stoi(value), 500, 50000);
             else if (key == "haze_color") {
                 const std::string hex = !value.empty() && value.front() == '#' ? value.substr(1) : value;
@@ -355,6 +406,12 @@ void apply(Settings& settings, const std::string& section, const std::string& ke
             else if (key == "rumble") settings.rumble = std::clamp(std::stoi(value), 0, 100);
             else if (key == "button_prompts")
                 settings.buttonPrompts = value == "xbox" ? 1 : value == "playstation" ? 2 : value == "nintendo" ? 3 : value == "keyboard" ? 4 : 0;
+            else if (key == "left_stick_deadzone") settings.leftStickDeadzone = std::clamp(std::stoi(value), 0, 50);
+            else if (key == "right_stick_deadzone") settings.rightStickDeadzone = std::clamp(std::stoi(value), 0, 50);
+            else if (key == "left_stick_sensitivity")
+                settings.leftStickSensitivity = std::clamp(std::stoi(value), 50, 200);
+            else if (key == "right_stick_sensitivity")
+                settings.rightStickSensitivity = std::clamp(std::stoi(value), 50, 200);
             else if (key == "touch_controls") settings.touchControls = value == "on" ? 1 : value == "off" ? 2 : 0;
             else if (key == "touch_opacity") settings.touchOpacity = std::clamp(std::stoi(value), 20, 100);
         } else if (section == "multiplayer") {
@@ -369,6 +426,8 @@ void apply(Settings& settings, const std::string& section, const std::string& ke
             else if (key == "file_mods") settings.fileMods = parseBool(value);
         } else if (section == "extras") {
             if (key == "play_as") settings.playAs = value;
+        } else if (section == "cheats") {
+            settings.cheats[key] = parseBool(value);
         } else if (section == "keyboard") {
             settings.keys[key] = value;
         } else if (section == "controller") {
@@ -594,6 +653,7 @@ void saveSettings() {
         {"display", "hdr_paper_white_nits", std::to_string(s.hdrPaperWhiteNits)},
         {"display", "hdr_highlights", std::to_string(s.hdrHighlights)},
         {"display", "upscale_filter", s.upscaleBicubic ? "bicubic" : "bilinear"},
+        {"display", "console_gamma", text(s.consoleGamma)},
         {"graphics", "ambient_occlusion", text(s.ambientOcclusion)},
         {"graphics", "ao_strength", std::to_string(s.aoStrength)},
         {"graphics", "ao_radius", std::to_string(s.aoRadius)},
@@ -612,6 +672,7 @@ void saveSettings() {
         {"color", "haze", std::to_string(s.haze)},
         {"color", "haze_distance", std::to_string(s.hazeDistance)},
         {"color", "haze_color", hazeColorText},
+        {"color", "light_sources", std::to_string(s.lightSources)},
         {"audio", "volume", std::to_string(s.volume)},
         {"audio", "mute", text(s.mute)},
         {"audio", "speakers", s.speakers == 1 ? "stereo" : s.speakers == 2 ? "5.1" : "auto"},
@@ -628,9 +689,14 @@ void saveSettings() {
         {"input", "invert_mouse_y", text(s.invertMouseY)},
         {"input", "rumble", std::to_string(s.rumble)},
         {"input", "button_prompts", kButtonPrompts[std::clamp(s.buttonPrompts, 0, 4)]},
+        {"input", "left_stick_deadzone", std::to_string(s.leftStickDeadzone)},
+        {"input", "left_stick_sensitivity", std::to_string(s.leftStickSensitivity)},
+        {"input", "right_stick_deadzone", std::to_string(s.rightStickDeadzone)},
+        {"input", "right_stick_sensitivity", std::to_string(s.rightStickSensitivity)},
         {"input", "touch_controls", s.touchControls == 1 ? "on" : s.touchControls == 2 ? "off" : "auto"},
         {"input", "touch_opacity", std::to_string(s.touchOpacity)},
     };
+    for (const auto& [key, value] : s.cheats) values.emplace_back("cheats", key, text(value));
     for (const auto& [key, value] : s.keys) values.emplace_back("keyboard", key, value);
     for (const auto& [key, value] : s.pad) values.emplace_back("controller", key, value);
 

@@ -5,6 +5,8 @@
 #include "host/input.h"
 #include "host/settings.h"
 #include "host/aspect.h"
+#include "host/launcher_link.h"
+#include "host/menu_look.h"
 #include "host/update_check.h"
 #include "host/touch_pad.h"
 #include "gpu/d3d11/texture_replace.h"
@@ -15,7 +17,6 @@
 #include "net/presence.h"
 #include "net/steam.h"
 #include "kernel/cheats.h"
-#include "kernel/plugins.h"
 #include "kernel/control.h"
 #include "kernel/mod_manager.h"
 #include "kernel/play_as.h"
@@ -97,12 +98,20 @@ int g_section = 0;
 enum class Focus { None, Sections, Content };
 Focus g_focusTo = Focus::Sections;
 
-// Tenchu colours: charcoal panels, crimson accents, gold highlights.
-const ImVec4 kCrimson(0.72f, 0.09f, 0.12f, 1.0f);
-const ImVec4 kSteel(0.33f, 0.40f, 0.52f, 1.0f);
-const ImVec4 kGold(0.95f, 0.76f, 0.30f, 1.0f);
+// Recomp Hub's look for this game (host/menu_look.h): its palette, square corners, the disc's
+// logo and menu lettering. kGold = the accent (values, highlights), kCrimson = problems.
+ImVec4 rgb(uint32_t color, float alpha = 1.0f) {
+    return ImVec4(((color >> 16) & 255) / 255.0f, ((color >> 8) & 255) / 255.0f, (color & 255) / 255.0f, alpha);
+}
+const ImVec4 kGold = rgb(menu_look::kAccent);
+const ImVec4 kCrimson = rgb(menu_look::kDanger);
+const ImVec4 kSteel = rgb(menu_look::kFocusSurface);
 ImFont* g_fontBody = nullptr;
 ImFont* g_fontTitle = nullptr;
+ID3D11Device* g_device = nullptr;
+ID3D11ShaderResourceView* g_logo = nullptr;  // the disc's logo, once read
+float g_logoAspect = 0;
+bool g_lookApplied = false;
 constexpr float kFontPx = 40.0f;  // rasterized large, scaled down to the window (stays sharp)
 
 void setOpen(bool open) {
@@ -124,40 +133,51 @@ void setOpen(bool open) {
 }
 
 void applyStyle() {
+    using namespace menu_look;
     ImGuiStyle& s = ImGui::GetStyle();
-    s.WindowRounding = 10;
-    s.ChildRounding = 8;
-    s.FrameRounding = 6;
-    s.GrabRounding = 6;
-    s.PopupRounding = 6;
+    // Square, as the game's own menus (recomp-hub.toml [theme] corners = "square").
+    s.WindowRounding = s.ChildRounding = s.FrameRounding = s.GrabRounding = s.PopupRounding = 0;
+    s.ScrollbarRounding = 0;
     s.WindowBorderSize = 0;
-    s.FrameBorderSize = 0;
+    s.ChildBorderSize = 1;
+    s.PopupBorderSize = 1;
+    s.FrameBorderSize = 1;
     s.WindowPadding = ImVec2(18, 16);
-    s.FramePadding = ImVec2(10, 6);
-    s.ItemSpacing = ImVec2(10, 9);
-    s.ScrollbarSize = 14;
+    s.FramePadding = ImVec2(12, 8);
+    s.ItemSpacing = ImVec2(10, 10);
+    s.ScrollbarSize = 10;
+    s.GrabMinSize = 14;
     ImVec4* c = s.Colors;
-    c[ImGuiCol_WindowBg] = ImVec4(0.06f, 0.06f, 0.07f, 0.96f);
-    c[ImGuiCol_ChildBg] = ImVec4(0.10f, 0.10f, 0.12f, 1.0f);
-    c[ImGuiCol_PopupBg] = ImVec4(0.09f, 0.09f, 0.11f, 0.98f);
-    c[ImGuiCol_Text] = ImVec4(0.95f, 0.94f, 0.92f, 1.0f);
-    c[ImGuiCol_TextDisabled] = ImVec4(0.58f, 0.58f, 0.62f, 1.0f);
-    c[ImGuiCol_FrameBg] = ImVec4(0.17f, 0.17f, 0.20f, 1.0f);
-    c[ImGuiCol_FrameBgHovered] = ImVec4(0.24f, 0.24f, 0.28f, 1.0f);
-    c[ImGuiCol_FrameBgActive] = ImVec4(0.30f, 0.30f, 0.35f, 1.0f);
-    c[ImGuiCol_CheckMark] = kGold;
-    c[ImGuiCol_SliderGrab] = kCrimson;
-    c[ImGuiCol_SliderGrabActive] = ImVec4(0.92f, 0.20f, 0.22f, 1.0f);
-    c[ImGuiCol_Button] = ImVec4(0.20f, 0.20f, 0.24f, 1.0f);
-    c[ImGuiCol_ButtonHovered] = kSteel;
-    c[ImGuiCol_ButtonActive] = kCrimson;
-    c[ImGuiCol_Header] = ImVec4(0.22f, 0.22f, 0.27f, 1.0f);
-    c[ImGuiCol_HeaderHovered] = kSteel;
-    c[ImGuiCol_HeaderActive] = kCrimson;
-    c[ImGuiCol_Separator] = ImVec4(0.30f, 0.30f, 0.36f, 1.0f);
-    c[ImGuiCol_NavHighlight] = kGold;
+    c[ImGuiCol_WindowBg] = rgb(kBg, 0.94f);
+    c[ImGuiCol_ChildBg] = rgb(kSurface);
+    c[ImGuiCol_PopupBg] = rgb(kSurface, 0.99f);
+    c[ImGuiCol_ModalWindowDimBg] = rgb(kBg, 0.6f);
+    c[ImGuiCol_Border] = rgb(kBorder);
+    c[ImGuiCol_Text] = rgb(kText);
+    c[ImGuiCol_TextDisabled] = rgb(kMuted);
+    c[ImGuiCol_FrameBg] = rgb(kSurface2);
+    c[ImGuiCol_FrameBgHovered] = rgb(kFocusSurface);
+    c[ImGuiCol_FrameBgActive] = rgb(kFocusSurface);
+    c[ImGuiCol_CheckMark] = rgb(kAccent);
+    c[ImGuiCol_SliderGrab] = rgb(kAccent);
+    c[ImGuiCol_SliderGrabActive] = rgb(kAccentFocus);
+    c[ImGuiCol_Button] = rgb(kSurface2);
+    c[ImGuiCol_ButtonHovered] = rgb(kFocusSurface);
+    c[ImGuiCol_ButtonActive] = rgb(kFocusSurface);
+    c[ImGuiCol_Header] = rgb(kSurface2);
+    c[ImGuiCol_HeaderHovered] = rgb(kFocusSurface);
+    c[ImGuiCol_HeaderActive] = rgb(kFocusSurface);
+    c[ImGuiCol_Separator] = rgb(kBorder);
+    c[ImGuiCol_ScrollbarBg] = ImVec4(0, 0, 0, 0);
+    c[ImGuiCol_ScrollbarGrab] = rgb(kFocusSurface);
+    c[ImGuiCol_ScrollbarGrabHovered] = rgb(kMuted);
+    c[ImGuiCol_ScrollbarGrabActive] = rgb(kMuted);
+    c[ImGuiCol_NavCursor] = rgb(0xFFFFFF);  // the launcher's white focus ring
     c[ImGuiCol_TableRowBg] = ImVec4(0, 0, 0, 0);
     c[ImGuiCol_TableRowBgAlt] = ImVec4(1, 1, 1, 0.03f);
+    c[ImGuiCol_TableHeaderBg] = rgb(kSurface2);
+    c[ImGuiCol_TableBorderLight] = rgb(kBorder);
+    c[ImGuiCol_TableBorderStrong] = rgb(kBorder);
 }
 
 // The system UI font (nothing to ship), else ImGui's built-in one.
@@ -192,6 +212,62 @@ void loadFonts() {
 #endif
     if (!g_fontTitle) g_fontTitle = g_fontBody;
     io.FontDefault = g_fontBody;
+}
+
+// Once the disc's lettering and logo are read (host/menu_look.h): the menu font becomes the
+// game's, with the system font filling in the characters the game's alphabet lacks.
+void applyLook() {
+    const menu_look::Art* art = menu_look::art();
+    if (g_lookApplied || !art) return;
+    g_lookApplied = true;
+    if (!art->font.empty()) {
+        ImGuiIO& io = ImGui::GetIO();
+        io.Fonts->Clear();
+        auto add = [&](float px, std::initializer_list<const char*> fallbacks) {
+            ImFontConfig config;
+            config.FontDataOwnedByAtlas = false;
+            ImFont* font = io.Fonts->AddFontFromMemoryTTF(const_cast<uint8_t*>(art->font.data()), int(art->font.size()), px,
+                                                          &config);
+            ImFontConfig merge;
+            merge.MergeMode = true;
+            for (const char* path : fallbacks)
+                if (std::filesystem::exists(path) && io.Fonts->AddFontFromFileTTF(path, px, &merge)) break;
+            return font;
+        };
+#ifdef _WIN32
+        g_fontBody = add(kFontPx, {"C:/Windows/Fonts/segoeui.ttf"});
+        g_fontTitle = add(kFontPx * 1.4f, {"C:/Windows/Fonts/segoeuib.ttf", "C:/Windows/Fonts/segoeui.ttf"});
+#else
+        g_fontBody = add(kFontPx, {"/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf",
+                                   "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", "/usr/share/fonts/TTF/DejaVuSans.ttf"});
+        g_fontTitle = add(kFontPx * 1.4f, {"/usr/share/fonts/truetype/noto/NotoSans-Bold.ttf",
+                                           "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+                                           "/usr/share/fonts/TTF/DejaVuSans-Bold.ttf"});
+#endif
+        if (!g_fontBody || !g_fontTitle) {  // the file did not load: the system font again
+            io.Fonts->Clear();
+            loadFonts();
+        }
+        io.FontDefault = g_fontBody;
+        ImGui_ImplDX11_InvalidateDeviceObjects();  // the font texture is made again at the next frame
+    }
+    if (!art->logo.empty() && g_device) {
+        D3D11_TEXTURE2D_DESC desc{};
+        desc.Width = UINT(art->logoWidth);
+        desc.Height = UINT(art->logoHeight);
+        desc.MipLevels = desc.ArraySize = 1;
+        desc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+        desc.SampleDesc.Count = 1;
+        desc.Usage = D3D11_USAGE_IMMUTABLE;
+        desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+        D3D11_SUBRESOURCE_DATA data{art->logo.data(), UINT(art->logoWidth * 4), 0};
+        ID3D11Texture2D* texture = nullptr;
+        if (SUCCEEDED(g_device->CreateTexture2D(&desc, &data, &texture))) {
+            g_device->CreateShaderResourceView(texture, nullptr, &g_logo);
+            texture->Release();
+            g_logoAspect = float(art->logoWidth) / float(art->logoHeight);
+        }
+    }
 }
 
 // ---- Controllers --------------------------------------------------------------------
@@ -430,6 +506,8 @@ bool drawDisplay(Settings& st) {
             }
         ImGui::EndCombo();
     }
+    // The display ramp the game loads into the video output (gpu::displayRamp): shadows as on a console.
+    changed |= ImGui::Checkbox("Console gamma (the game's brightness curve)", &st.consoleGamma);
     ImGui::Spacing();
     ImGui::Separator();
     ImGui::TextDisabled("Applied on the next start:");
@@ -598,6 +676,10 @@ bool drawColor(Settings& st) {
     }
     ImGui::TextDisabled("Distant scenery fades into the haze color (moonlight blue by default).");
     ImGui::Spacing();
+    changed |= ImGui::SliderInt("Light sources", &st.lightSources, 0, 300, st.lightSources ? "%d%%" : "Off");
+    ImGui::TextDisabled("Light that lanterns, candles and lamps cast on walls and floors (100%% = the original).\n"
+                        "Drawn by the game, not graded: the change shows once the game runs again.");
+    ImGui::Spacing();
     if (ImGui::Button("Reset to original")) {
         const ColorPreset& original = kColorPresets[0];
         st.exposure = original.exposure;
@@ -607,6 +689,7 @@ bool drawColor(Settings& st) {
         st.saturation = original.saturation;
         st.vibrance = original.vibrance;
         st.haze = original.haze;
+        st.lightSources = 100;
         changed = true;
     }
     return changed;
@@ -703,6 +786,12 @@ bool drawControls(Settings& st) {
         static const char* const kPromptStyles[] = {"Auto (the device in use)", "Xbox", "PlayStation", "Nintendo", "Keyboard"};
         changed |= ImGui::Combo("Button prompts", &st.buttonPrompts, kPromptStyles, 5);
     }
+    // Same keys as Options > Recomp Settings > Controls (host/stick_shape.h, issue #30).
+    changed |= ImGui::SliderInt("Left stick dead zone", &st.leftStickDeadzone, 0, 50, "%d%%");
+    changed |= ImGui::SliderInt("Left stick sensitivity", &st.leftStickSensitivity, 50, 200, "%d%%");
+    changed |= ImGui::SliderInt("Right stick dead zone", &st.rightStickDeadzone, 0, 50, "%d%%");
+    changed |= ImGui::SliderInt("Right stick sensitivity", &st.rightStickSensitivity, 50, 200, "%d%%");
+    ImGui::TextDisabled("Dead zone 0%% and sensitivity 100%% = the original feel. The game keeps its own dead zone too.");
 #ifdef __ANDROID__
     {
         // Same keys as Options > Recomp Settings > Controls and the Android launcher.
@@ -797,106 +886,6 @@ void drawNotice(const std::string& text) {
         ImGui::TextUnformatted(text.c_str());
     }
     ImGui::End();
-}
-
-// Posture bars (Shinobi Combat): the enemy's at the top, the player's at the bottom, filling from both sides to the middle.
-void drawPostureBar(float centerX, float y, float halfWidth, float height, float fill) {
-    ImDrawList* d = ImGui::GetForegroundDrawList();
-    fill = std::clamp(fill, 0.0f, 1.0f);
-    d->AddRectFilled(ImVec2(centerX - halfWidth - 2, y - 2), ImVec2(centerX + halfWidth + 2, y + height + 2), IM_COL32(0, 0, 0, 150), 3.0f);
-    const float w = halfWidth * fill;
-    const bool critical = fill > 0.85f;
-    const ImU32 color = critical ? IM_COL32(235, 60, 40, 255) : IM_COL32(245, 190, 70, 255);
-    d->AddRectFilled(ImVec2(centerX - w, y), ImVec2(centerX + w, y + height), color, 2.0f);
-    d->AddRect(ImVec2(centerX - halfWidth - 2, y - 2), ImVec2(centerX + halfWidth + 2, y + height + 2), IM_COL32(255, 255, 255, 120), 3.0f);
-}
-void drawPostureBars() {
-    float player = 0, enemy = 0;
-    const int flags = tz::plugins::postureHud(&player, &enemy);
-    const ImGuiIO& io = ImGui::GetIO();
-    if (flags & 1) drawPostureBar(io.DisplaySize.x * 0.5f, io.DisplaySize.y * 0.92f, io.DisplaySize.x * 0.07f, io.DisplaySize.y * 0.007f, player);
-    // Enemy bars: above each head, narrower for weaker enemies (base life), and smaller with distance.
-    ::TzPostureEnemy list[8];
-    const int n = tz::plugins::postureEnemies(list, 8);
-    const float k = io.DisplaySize.y * 0.5f / 0.4452869f;
-    for (int i = 0; i < n; ++i) {
-        float tx = 0, ty = 0;
-        const float head[3] = {list[i].x, list[i].y, list[i].z};
-        if (!tz::plugins::projectWorldPoint(head, tx, ty)) continue;
-        const float cx = io.DisplaySize.x * 0.5f + tx * k, cy = io.DisplaySize.y * 0.5f - ty * k;
-        if (cx < 0 || cx > io.DisplaySize.x || cy < 0 || cy > io.DisplaySize.y) continue;
-        const float life = std::clamp(list[i].maxLife, 50.0f, 600.0f);
-        const float half = io.DisplaySize.y * (0.018f + 0.00006f * life);  // 50 -> 2.1%, 600 -> 5.4% of the height
-        drawPostureBar(cx, cy, half, io.DisplaySize.y * 0.005f, list[i].fill);
-    }
-}
-
-// Lock-on: a small white dot on the locked target.
-void drawLockDot() {
-    float tx = 0, ty = 0;
-    if (!tz::plugins::lockDotScreen(tx, ty)) return;
-    const ImGuiIO& io = ImGui::GetIO();
-    const float k = io.DisplaySize.y * 0.5f / 0.4452869f;
-    const float cx = io.DisplaySize.x * 0.5f + tx * k, cy = io.DisplaySize.y * 0.5f - ty * k;
-    if (cx < 0 || cx > io.DisplaySize.x || cy < 0 || cy > io.DisplaySize.y) return;
-    ImDrawList* d = ImGui::GetForegroundDrawList();
-    const float r = std::max(3.0f, io.DisplaySize.y * 0.0035f);
-    d->AddCircleFilled(ImVec2(cx, cy), r + 1.5f, IM_COL32(0, 0, 0, 160), 20);
-    d->AddCircleFilled(ImVec2(cx, cy), r, IM_COL32(255, 255, 255, 255), 20);
-}
-
-// Grappling hook available: a small ring and diamond above the middle of the screen.
-std::atomic<bool> g_hookMarker{false};
-std::atomic<bool> g_hookMarkerHasPos{false};
-std::atomic<float> g_hookTanX{0}, g_hookTanY{0};
-std::atomic<float> g_hookDistance{-1.0f}, g_hookReach{0.0f};
-std::atomic<bool> g_hookFading{false};  // the marker is still fading out after the point is gone
-void drawHookMarker() {
-    const ImGuiIO& io = ImGui::GetIO();
-    static float s_alpha = 0.0f, s_close = 1.0f, s_time = 0.0f;
-    static ImVec2 s_pos(0, 0);
-    static bool s_havePos = false;
-    const float dt = std::min(0.1f, std::max(0.0f, io.DeltaTime));
-    const bool want = g_hookMarker.load(std::memory_order_relaxed);
-    // How near the point is: 1 within a quarter of the reach, 0 at the reach (the hook cannot use a point farther than that).
-    float closeTarget = 1.0f;
-    const float dist = g_hookDistance.load(std::memory_order_relaxed), reach = g_hookReach.load(std::memory_order_relaxed);
-    if (want && dist >= 0.0f && reach > 100.0f) closeTarget = std::clamp(1.0f - (dist - 0.25f * reach) / (0.75f * reach), 0.0f, 1.0f);
-    if (want) {
-        ImVec2 c(io.DisplaySize.x * 0.5f, io.DisplaySize.y * 0.36f);
-        if (g_hookMarkerHasPos.load(std::memory_order_relaxed)) {
-            const float k = io.DisplaySize.y * 0.5f / 0.4452869f;  // tan(24 degrees)
-            c = ImVec2(io.DisplaySize.x * 0.5f + g_hookTanX.load(std::memory_order_relaxed) * k,
-                       io.DisplaySize.y * 0.5f - g_hookTanY.load(std::memory_order_relaxed) * k);
-            c.x = std::clamp(c.x, io.DisplaySize.x * 0.05f, io.DisplaySize.x * 0.95f);
-            c.y = std::clamp(c.y, io.DisplaySize.y * 0.05f, io.DisplaySize.y * 0.95f);
-        }
-        if (!s_havePos || s_alpha < 0.02f) { s_pos = c; s_close = closeTarget; }  // appears where the point is
-        s_pos = c;
-        s_havePos = true;
-        s_close += (closeTarget - s_close) * (1.0f - std::exp(-8.0f * dt));
-    }
-    s_alpha += ((want ? 1.0f : 0.0f) - s_alpha) * (1.0f - std::exp(-(want ? 14.0f : 6.0f) * dt));
-    s_time += dt;
-    if (!want && s_alpha < 0.02f) { s_alpha = 0.0f; g_hookFading.store(false, std::memory_order_relaxed); return; }
-    g_hookFading.store(!want, std::memory_order_relaxed);
-    // Far: small and dim; near: large, bright and with a slow pulse (the hook can be used).
-    const float scale = 0.55f + 0.75f * s_close;
-    const float pulse = s_close > 0.7f ? 1.0f + 0.05f * std::sin(s_time * 6.0f) : 1.0f;
-    const float r = io.DisplaySize.y * 0.022f * scale * pulse;
-    const float a = s_alpha * (0.45f + 0.55f * s_close);
-    const ImVec2 c = s_pos;
-    auto col = [&](int r8, int g8, int b8, float base) { return IM_COL32(r8, g8, b8, int(std::clamp(base * a, 0.0f, 1.0f) * 255.0f)); };
-    ImDrawList* d = ImGui::GetForegroundDrawList();
-    d->AddCircle(c, r, col(0, 0, 0, 0.67f), 32, 4.0f);
-    d->AddCircle(c, r, col(255, 255, 255, 0.92f), 32, 2.0f);
-    if (s_close > 0.55f) {  // close enough: a second, expanding ring
-        const float ph = std::fmod(s_time * 1.3f, 1.0f);
-        const float k2 = (s_close - 0.55f) / 0.45f;
-        d->AddCircle(c, r * (1.0f + 0.7f * ph), col(255, 255, 255, 0.5f * (1.0f - ph) * k2), 32, 1.5f);
-    }
-    d->AddQuadFilled(ImVec2(c.x, c.y - r * 0.45f), ImVec2(c.x + r * 0.45f, c.y), ImVec2(c.x, c.y + r * 0.45f),
-                     ImVec2(c.x - r * 0.45f, c.y), col(255, 255, 255, 0.92f));
 }
 
 // A text field bound to a std::string (ImGui edits a fixed buffer).
@@ -1194,8 +1183,8 @@ void drawMissions() {
 
 // Cheats (kernel/cheats.h): toggles, then one-time actions, each with its explanation.
 void drawCheats() {
-    ImGui::TextWrapped("Trainer cheats. They act while you play (a mission or the hideout) and are all off "
-                       "again at the next start. Actions apply to the current game.");
+    ImGui::TextWrapped("Trainer cheats. They act while you play (a mission or the hideout) and stay on until "
+                       "you turn them off; multiplayer starts with all of them off. Actions apply to the current game.");
     ImGui::Spacing();
     bool focused = false;
     for (int pass = 0; pass < 2; ++pass) {
@@ -1206,10 +1195,10 @@ void drawCheats() {
             focused = true;
             ImGui::PushID(i);
             if (cheat.action) {
-                if (ImGui::Button(cheat.name)) cheats::set(i, true);
+                if (ImGui::Button(cheat.name)) cheats::choose(i, true);
             } else {
                 bool on = cheats::enabled(i);
-                if (ImGui::Checkbox(cheat.name, &on)) cheats::set(i, on);
+                if (ImGui::Checkbox(cheat.name, &on)) cheats::choose(i, on);
             }
             ImGui::Indent();
             ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
@@ -1389,6 +1378,7 @@ bool drawMods(Settings& st) {
 // Extras: changes the game was not made for. Play as puts one of the game's own characters
 // (CHAR.bin) on the player's skeleton (kernel/play_as.h).
 bool drawExtras(Settings& st) {
+    namespace update = tz::host::update;
     namespace playas = tz::playas;
     bool changed = false;
     ImGui::TextWrapped("Extras change the game in ways it was not made for.");
@@ -1424,10 +1414,27 @@ bool drawExtras(Settings& st) {
     if (!st.playAs.empty() && !status.message.empty())
         wrappedText(status.failed ? kCrimson : kGold, status.message);
     const ImVec4 dim = ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled);
-    wrappedText(dim, "Applies the next time your ninja is loaded: when you enter the hideout or start a mission. "
-                     "Your own outfit returns when you switch it off.");
+    if (playas::restartNeeded()) {
+        wrappedText(kGold, "Restart the game to apply: your ninja's model is loaded once per session.");
+        if (ImGui::Button("Restart now")) ImGui::OpenPopup("Restart for Play as?");
+    }
+    wrappedText(dim, "The game loads your ninja's model once, when a save is loaded: choose before that, or "
+                     "restart the game afterwards. Your own outfit returns when you switch it off.");
     wrappedText(dim, "Only characters built on your ninja's own skeleton are listed. Other ninjas in multiplayer "
                      "also look like this character on your screen.");
+    if (ImGui::BeginPopupModal("Restart for Play as?", nullptr, ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoMove)) {
+        ImGui::Text("Restart Tenchu Z now?");
+        ImGui::TextDisabled("Progress since your last save is lost.");
+        ImGui::Spacing();
+        if (ImGui::Button("Restart")) {
+            saveSettings();
+            if (update::restart()) ExitProcess(0);
+        }
+        ImGui::SameLine();
+        ImGui::SetItemDefaultFocus();
+        if (ImGui::Button("Cancel") || ImGui::IsKeyPressed(ImGuiKey_Escape)) ImGui::CloseCurrentPopup();
+        ImGui::EndPopup();
+    }
     return changed;
 }
 
@@ -1521,13 +1528,6 @@ void drawAbout() {
     ImGui::TextWrapped("Save: %s", tz::utf8(savePath()).c_str());
 }
 
-void hint(const char* button, ImVec4 color, const char* action) {
-    ImGui::TextColored(color, "%s", button);
-    ImGui::SameLine(0, 4);
-    ImGui::TextDisabled("%s", action);
-    ImGui::SameLine(0, 22);
-}
-
 void drawMenu() {
     Settings& st = editableSettings();
     ImGuiIO& io = ImGui::GetIO();
@@ -1542,59 +1542,169 @@ void drawMenu() {
     const bool back = (g_padPressed & kB) || ImGui::IsKeyPressed(ImGuiKey_Backspace, false);
     if (back && !g_popupOpen && !ImGui::IsAnyItemActive() && g_capture < 0) g_focusTo = Focus::Sections;
 
-    const ImVec2 size(io.DisplaySize.x * 0.72f, io.DisplaySize.y * 0.80f);
-    ImGui::SetNextWindowPos(ImVec2(io.DisplaySize.x * 0.5f, io.DisplaySize.y * 0.5f), ImGuiCond_Always, ImVec2(0.5f, 0.5f));
-    ImGui::SetNextWindowSize(size, ImGuiCond_Always);
-    if (!ImGui::Begin("##settings", nullptr,
-                      ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings)) {
+    // Laid out as Recomp Hub: the paused game under a scrim, the logo at the top left, a column
+    // with Resume and the sections, the page in a card, the prompt bar at the bottom.
+    using namespace menu_look;
+    const float u = io.DisplaySize.y / 800.0f;  // the launcher's unit
+    const ImVec2 screen = io.DisplaySize;
+    ImGui::SetNextWindowPos(ImVec2(0, 0), ImGuiCond_Always);
+    ImGui::SetNextWindowSize(screen, ImGuiCond_Always);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0, 0));
+    const bool shown = ImGui::Begin("##settings", nullptr,
+                                    ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings |
+                                        ImGuiWindowFlags_NoBackground | ImGuiWindowFlags_NoScrollWithMouse);
+    ImGui::PopStyleVar();
+    if (!shown) {
         ImGui::End();
         return;
     }
-    // Header: title over a crimson/steel stripe.
     ImDrawList* draw = ImGui::GetWindowDrawList();
-    const ImVec2 origin = ImGui::GetWindowPos();
-    const float stripe = ImGui::GetFontSize() / 3.0f;
-    draw->AddRectFilled(origin, ImVec2(origin.x + size.x, origin.y + stripe), ImGui::GetColorU32(kCrimson), 10,
-                        ImDrawFlags_RoundCornersTop);
-    draw->AddRectFilled(ImVec2(origin.x, origin.y + stripe), ImVec2(origin.x + size.x, origin.y + stripe * 1.6f),
-                        ImGui::GetColorU32(kSteel));
-    ImGui::Dummy(ImVec2(0, stripe));
-    ImGui::PushFont(g_fontTitle);
-    ImGui::TextColored(ImVec4(1, 1, 1, 1), "TENCHU Z RECOMP");
-    ImGui::PopFont();
-    ImGui::SameLine();
-    ImGui::SetCursorPosY(ImGui::GetCursorPosY() + ImGui::GetTextLineHeight() * 0.35f);
-    ImGui::TextDisabled(net::enabled() ? "SETTINGS  -  game running (System Link test)" : "SETTINGS  -  game paused");
-    ImGui::Spacing();
-
-    const float footer = ImGui::GetFrameHeightWithSpacing() * 1.6f;
+    draw->AddRectFilledMultiColor(ImVec2(0, 0), screen, ImGui::GetColorU32(rgb(kBg, 0.62f)), ImGui::GetColorU32(rgb(kBg, 0.80f)),
+                                  ImGui::GetColorU32(rgb(kBg, 0.94f)), ImGui::GetColorU32(rgb(kBg, 0.90f)));
+    const float margin = 56 * u;
+    const float promptHeight = 56 * u;
+    // Header: the disc's logo (or the name in the game's letters) and what this menu is.
+    float y = margin * 0.55f;
+    const float logoHeight = 64 * u;
+    if (g_logo) {
+        draw->AddImage(ImTextureID(g_logo), ImVec2(margin, y), ImVec2(margin + logoHeight * g_logoAspect, y + logoHeight));
+        y += logoHeight + 6 * u;
+    } else {
+        ImGui::SetCursorScreenPos(ImVec2(margin, y));
+        ImGui::PushFont(g_fontTitle);
+        ImGui::TextUnformatted("Tenchu Z");
+        ImGui::PopFont();
+        y = ImGui::GetCursorScreenPos().y;
+    }
+    ImGui::SetCursorScreenPos(ImVec2(margin, y));
+    ImGui::TextDisabled(net::enabled() ? "Recomp Settings  -  game running (System Link)" : "Recomp Settings  -  game paused");
+    const float top = ImGui::GetCursorScreenPos().y + 14 * u;
+    const float bottom = screen.y - promptHeight - 8 * u;
+    const float columnWidth = std::clamp(screen.x * 0.24f, 240 * u, 400 * u);
     bool changed = false;
-    // Both panes take part in the window's navigation, so a pad or the arrow keys also
-    // reach the Resume and Quit buttons below them.
-    ImGui::BeginChild("##sections", ImVec2(size.x * 0.22f, -footer), ImGuiChildFlags_NavFlattened);
-    ImGui::PushStyleVar(ImGuiStyleVar_SelectableTextAlign, ImVec2(0.1f, 0.5f));
+    const ImGuiStyle& style = ImGui::GetStyle();
+    const bool launcher = launcher_link::available();  // back to Recomp Hub, also when it was skipped
+    static bool launcherFailed = false;
+
+    // The column: Resume (the main action, in the accent), the sections, then Launcher and Quit.
+    // Both panes take part in the window's navigation, so the pad reaches everything.
+    ImGui::SetCursorScreenPos(ImVec2(margin, top));
+    ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4(0, 0, 0, 0));
+    ImGui::BeginChild("##sections", ImVec2(columnWidth, bottom - top), ImGuiChildFlags_NavFlattened);
+    ImGui::PopStyleColor();
+    {
+        ImGui::PushStyleColor(ImGuiCol_Button, rgb(kAccent));
+        ImGui::PushStyleColor(ImGuiCol_ButtonHovered, rgb(kAccentFocus));
+        ImGui::PushStyleColor(ImGuiCol_ButtonActive, rgb(kAccentFocus));
+        ImGui::PushStyleColor(ImGuiCol_Text, rgb(kOnAccent));
+        ImGui::PushFont(g_fontTitle);
+        if (ImGui::Button("Resume", ImVec2(-1, 52 * u))) setOpen(false);
+        ImGui::PopFont();
+        ImGui::PopStyleColor(4);
+    }
+    ImGui::Dummy(ImVec2(0, 6 * u));
+    ImGui::PushStyleVar(ImGuiStyleVar_SelectableTextAlign, ImVec2(0.0f, 0.5f));
+    ImGui::PushStyleColor(ImGuiCol_Header, ImVec4(0, 0, 0, 0));
+    ImGui::PushStyleColor(ImGuiCol_HeaderHovered, ImVec4(0, 0, 0, 0));
+    ImGui::PushStyleColor(ImGuiCol_HeaderActive, ImVec4(0, 0, 0, 0));
+    const float entryHeight = ImGui::GetTextLineHeight() * 1.22f;
+    // Fills go under the entries' words: channel 0 for the fills, 1 for the entries.
+    ImDrawList* column = ImGui::GetWindowDrawList();
+    column->ChannelsSplit(2);
     for (int i = 0; i < kSectionCount; ++i) {
+        column->ChannelsSetCurrent(1);
         const bool selected = g_section == i;
-        if (selected) ImGui::PushStyleColor(ImGuiCol_Header, kCrimson);
         if (selected && g_focusTo == Focus::Sections) {
             ImGui::SetKeyboardFocusHere();
             g_focusTo = Focus::None;
         }
-        if (ImGui::Selectable(kSectionNames[i], selected, 0, ImVec2(0, ImGui::GetTextLineHeight() * 1.8f))) {
+        // The launcher's menu entries: no box at rest; the chosen one has a bar beside it and a
+        // fill that fades to the right.
+        const ImVec2 at = ImGui::GetCursorScreenPos();
+        ImGui::SetCursorScreenPos(ImVec2(at.x + 18 * u, at.y));
+        ImGui::PushStyleColor(ImGuiCol_Text, selected ? rgb(kText) : rgb(kMuted));
+        if (ImGui::Selectable(kSectionNames[i], selected, 0, ImVec2(columnWidth - 18 * u, entryHeight))) {
             g_section = i;
             g_focusTo = Focus::Content;
         }
-        if (selected) ImGui::PopStyleColor();
+        ImGui::PopStyleColor();
+        const bool lit = ImGui::IsItemFocused() || ImGui::IsItemHovered();
+        const ImVec2 end(at.x + columnWidth, at.y + entryHeight);
+        column->ChannelsSetCurrent(0);
+        if (selected || lit) {
+            const ImU32 fill = ImGui::GetColorU32(rgb(kFocusSurface, selected ? 0.95f : 0.6f));
+            const ImU32 clear = ImGui::GetColorU32(rgb(kFocusSurface, 0.0f));
+            column->AddRectFilledMultiColor(at, end, fill, clear, clear, fill);
+        }
+        if (selected) column->AddRectFilled(at, ImVec2(at.x + 5 * u, end.y), ImGui::GetColorU32(rgb(kAccent)));
     }
+    column->ChannelsMerge();
+    ImGui::PopStyleColor(3);
     ImGui::PopStyleVar();
+    ImGui::Dummy(ImVec2(0, 10 * u));
+    if (launcher) {
+        if (ImGui::Button("Open Launcher", ImVec2(-1, 0))) {
+            launcherFailed = false;
+            ImGui::OpenPopup("Launcher?");
+        }
+    }
+    if (ImGui::Button("Quit game", ImVec2(-1, 0))) ImGui::OpenPopup("Quit?");
+    auto width = [&](const char* text) { return ImGui::CalcTextSize(text).x + style.FramePadding.x * 2; };
+    if (ImGui::BeginPopupModal("Launcher?", nullptr, ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoMove)) {
+        ImGui::Text(launcherFailed ? "The launcher could not be opened." : "Close the game and open the launcher?");
+        ImGui::TextDisabled("Progress since your last save is lost.");
+        ImGui::Spacing();
+        if (ImGui::Button("Open Launcher")) {
+            saveSettings();
+            if (launcher_link::open()) ExitProcess(0);
+            launcherFailed = true;
+        }
+        ImGui::SameLine();
+        ImGui::SetItemDefaultFocus();
+        if (ImGui::Button("Cancel", ImVec2(width("Cancel") * 1.6f, 0)) || ImGui::IsKeyPressed(ImGuiKey_Escape))
+            ImGui::CloseCurrentPopup();
+        ImGui::EndPopup();
+    }
+    if (ImGui::BeginPopupModal("Quit?", nullptr, ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoMove)) {
+        ImGui::Text("Quit Tenchu Z?");
+        ImGui::TextDisabled("Progress since your last save is lost.");
+        ImGui::Spacing();
+        if (ImGui::Button("Quit", ImVec2(width("Cancel") * 1.6f, 0))) ExitProcess(0);
+        ImGui::SameLine();
+        ImGui::SetItemDefaultFocus();
+        if (ImGui::Button("Cancel", ImVec2(width("Cancel") * 1.6f, 0)) || ImGui::IsKeyPressed(ImGuiKey_Escape))
+            ImGui::CloseCurrentPopup();
+        ImGui::EndPopup();
+    }
+    g_popupOpen = ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel);
     ImGui::EndChild();
-    ImGui::SameLine();
-    ImGui::BeginChild("##content", ImVec2(0, -footer),
-                      ImGuiChildFlags_AlwaysUseWindowPadding | ImGuiChildFlags_NavFlattened);
+
+    // The page: a card with the section's heading and what it is about.
+    static const char* const kSectionHints[kSectionCount] = {
+        "Window, frame rate, picture shape and the HUD.",
+        "Effects of the 3D scene. The HUD and menus are not affected.",
+        "Exposure, colors, haze and the light of lanterns.",
+        "Volume and speakers.",
+        "Language, updates and the game's own behaviour.",
+        "System Link over LAN, VPN or Steam.",
+        "Controller and keyboard buttons, sticks, vibration.",
+        "Mission Select for every mission.",
+        "Help for a tough mission. Off in multiplayer.",
+        "Texture packs and file mods.",
+        "Play as another character.",
+        "Newer versions of the port.",
+        "Version, credits and licences."};
+    const float cardX = margin + columnWidth + 36 * u;
+    ImGui::SetCursorScreenPos(ImVec2(cardX, top));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(32 * u, 26 * u));
+    ImGui::BeginChild("##content", ImVec2(screen.x - cardX - margin, bottom - top),
+                      ImGuiChildFlags_AlwaysUseWindowPadding | ImGuiChildFlags_NavFlattened | ImGuiChildFlags_Borders);
+    ImGui::PopStyleVar();
     ImGui::PushFont(g_fontTitle);
-    ImGui::TextColored(kGold, "%s", kSectionNames[g_section]);
+    ImGui::TextUnformatted(kSectionNames[g_section]);
     ImGui::PopFont();
-    ImGui::Separator();
+    ImGui::TextDisabled("%s", kSectionHints[g_section]);
+    ImGui::Dummy(ImVec2(0, 8 * u));
     ImGui::PushItemWidth(ImGui::GetContentRegionAvail().x * 0.45f);
     switch (g_section) {
     case kDisplay: changed |= drawDisplay(st); break;
@@ -1614,31 +1724,30 @@ void drawMenu() {
     ImGui::PopItemWidth();
     net::presence::setFast(g_section == kMultiplayer);  // the player list refreshes faster while shown
     if (g_focusTo == Focus::Content) g_focusTo = Focus::None;  // a page without controls (About)
+    g_popupOpen = g_popupOpen || ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel);
     ImGui::EndChild();
-    // Footer: controller hints, Resume and Quit game.
-    ImGui::Spacing();
-    hint("A", ImVec4(0.3f, 0.85f, 0.4f, 1), "select");
-    hint("B", kCrimson, "back");
-    hint("LB / RB", kSteel, "section");
-    hint("Esc / Back+Start", kGold, "close");
-    const ImGuiStyle& style = ImGui::GetStyle();
-    auto width = [&](const char* text) { return ImGui::CalcTextSize(text).x + style.FramePadding.x * 2; };
-    ImGui::SetCursorPosX(ImGui::GetWindowContentRegionMax().x - width("Resume") - width("Quit game") - style.ItemSpacing.x);
-    if (ImGui::Button("Resume")) setOpen(false);
-    ImGui::SameLine();
-    if (ImGui::Button("Quit game")) ImGui::OpenPopup("Quit?");
-    if (ImGui::BeginPopupModal("Quit?", nullptr, ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoMove)) {
-        ImGui::Text("Quit Tenchu Z?");
-        ImGui::TextDisabled("Progress since your last save is lost.");
-        ImGui::Spacing();
-        if (ImGui::Button("Quit", ImVec2(width("Cancel") * 1.6f, 0))) ExitProcess(0);
-        ImGui::SameLine();
-        ImGui::SetItemDefaultFocus();
-        if (ImGui::Button("Cancel", ImVec2(width("Cancel") * 1.6f, 0)) || ImGui::IsKeyPressed(ImGuiKey_Escape))
-            ImGui::CloseCurrentPopup();
-        ImGui::EndPopup();
-    }
-    g_popupOpen = ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel);
+
+    // The prompt bar: key caps as the launcher draws them, the version on the right.
+    draw = ImGui::GetWindowDrawList();
+    float x = margin;
+    const float capY = screen.y - promptHeight * 0.5f;
+    auto prompt = [&](const char* cap, const char* action) {
+        const ImVec2 capText = ImGui::CalcTextSize(cap);
+        const ImVec2 pad(9 * u, 5 * u);
+        const ImVec2 a(x, capY - capText.y * 0.5f - pad.y), z(x + capText.x + pad.x * 2, capY + capText.y * 0.5f + pad.y);
+        draw->AddRectFilled(a, z, ImGui::GetColorU32(rgb(kText)), 5 * u);
+        draw->AddText(ImVec2(a.x + pad.x, a.y + pad.y), ImGui::GetColorU32(rgb(kOnAccent)), cap);
+        draw->AddText(ImVec2(z.x + 8 * u, capY - capText.y * 0.5f), ImGui::GetColorU32(rgb(kText)), action);
+        x = z.x + 8 * u + ImGui::CalcTextSize(action).x + 30 * u;
+    };
+    prompt("A", "Select");
+    prompt("B", "Back");
+    prompt("LB / RB", "Section");
+    prompt("Esc", "Close");
+    char footer[96];
+    std::snprintf(footer, sizeof(footer), "Tenchu Z Recomp %s", update::version());
+    const ImVec2 footerSize = ImGui::CalcTextSize(footer);
+    draw->AddText(ImVec2(screen.x - margin - footerSize.x, capY - footerSize.y * 0.5f), ImGui::GetColorU32(rgb(kMuted)), footer);
     ImGui::End();
     if (changed) saveSettings();
 }
@@ -1711,16 +1820,6 @@ bool filterGamePad(uint16_t& buttons) {
     return false;
 }
 bool hudHidden() { return g_hudHidden; }
-void setHookMarkerRange(float distance, float reach) {
-    g_hookDistance.store(distance, std::memory_order_relaxed);
-    g_hookReach.store(reach, std::memory_order_relaxed);
-}
-void setHookMarker(bool available, bool hasPosition, float tanX, float tanY) {
-    g_hookTanX.store(tanX, std::memory_order_relaxed);
-    g_hookTanY.store(tanY, std::memory_order_relaxed);
-    g_hookMarkerHasPos.store(hasPosition, std::memory_order_relaxed);
-    g_hookMarker.store(available, std::memory_order_relaxed);
-}
 void setHudHidden(bool hidden) {
     if (g_hudHidden.exchange(hidden) != hidden) g_hudNoteAt = int64_t(GetTickCount64());
 }
@@ -1807,6 +1906,7 @@ void initialize(HWND window, ID3D11Device* device, ID3D11DeviceContext* context)
     ImGui_ImplSDL3_SetGamepadMode(ImGui_ImplSDL3_GamepadMode_Manual, nullptr, 0);  // the menu reads pads itself
 #endif
     ImGui_ImplDX11_Init(device, context);
+    g_device = device;
     g_context = context;
     g_initialized = true;
 }
@@ -1823,27 +1923,26 @@ void render(ID3D11RenderTargetView* target, float fps) {
         noticeText = g_hudHidden ? "HUD hidden (F9 or Start shows it)" : "HUD shown";
         notice = true;
     }
-    const bool marker = !g_open && !g_hudHidden && (g_hookMarker.load(std::memory_order_relaxed) || g_hookFading.load(std::memory_order_relaxed));
-    const bool bars = !g_open && !g_hudHidden;
-    if (!g_open && !showFps && !notice && !marker && !bars) return;
+    if (!g_open && !showFps && !notice) return;
     std::lock_guard lock(g_mutex);
+    if (g_open) menu_look::start();  // the disc's logo and lettering, read once
+    applyLook();
     ImGui_ImplDX11_NewFrame();
 #ifdef _WIN32
     ImGui_ImplWin32_NewFrame();
 #else
     ImGui_ImplSDL3_NewFrame();
 #endif
-    // The fonts are rasterized at kFontPx: scale them to ~18 px per 540 lines of window.
+    // The fonts are rasterized at kFontPx: scale them to the launcher's text, 22 units (a unit is
+    // 1/800 of the window's height).
     ImGuiIO& io = ImGui::GetIO();
-    float px = 18.0f * io.DisplaySize.y / 540.0f;
+    float px = 22.0f * io.DisplaySize.y / 800.0f;
     px = px < 15.0f ? 15.0f : px > 72.0f ? 72.0f : px;
     io.FontGlobalScale = px / (g_fontBody && g_fontBody->FontSize > 20 ? kFontPx : 13.0f);
     if (g_open) feedNavigation();
     ImGui::NewFrame();
     if (showFps) drawFps(fps);
     if (notice) drawNotice(noticeText);
-    if (marker) drawHookMarker();
-    if (bars) { drawPostureBars(); drawLockDot(); }
     if (g_open) drawMenu();
     ImGui::Render();
     g_context->OMSetRenderTargets(1, &target, nullptr);

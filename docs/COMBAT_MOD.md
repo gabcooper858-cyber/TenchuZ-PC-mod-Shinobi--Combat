@@ -484,7 +484,7 @@ on ceilings, in the sky, in the middle of a wall) but cut real hooks too.
 
 - O erro de compilação do v59 (`no member named 'playActive' in namespace 'tz::net'`) veio do **meu pacote do v57**: faltavam nele `runtime/kernel/imports_net.cpp` e `runtime/net/session.h` (definição e declaração de `net::playActive()`). O pacote passa a levá-los. Nenhuma lógica nova.
 
-## v61 (ícones de botão por dispositivo)
+## v61/v62 (ícones de botão por dispositivo)
 
 - O port já trocava os ícones do Xbox por PlayStation/Nintendo conforme o controle usado (`[input] button_prompts = auto`). Agora o modo **auto** também detecta **teclado/mouse**: o último
   dispositivo pressionado (tecla/botão do mouse, ou botão/analógico do controle) decide. A troca só é aceita a cada 1,2 s, para quem usa os dois não ver os ícones piscando.
@@ -492,3 +492,4 @@ on ceilings, in the sky, in the middle of a wall) but cut real hooks too.
   em `[keyboard]` (ex.: SPC, M1, F, Q, TAB), desenhada com fonte vetorial própria. Se você trocar um bind no F1, os ícones são redesenhados. Botão sem tecla ligada fica como estava.
 - Arquivos: `runtime/host/input.{h,cpp}` (`noteInputDevice`, `lastInputDevice`, `promptKeyLabel`), `runtime/host/gamepad.cpp`, `runtime/gpu/d3d11/button_prompts.{h,cpp}`,
   `runtime/host/settings.{h,cpp}`, `overlay.cpp`, `recomp_options.cpp`. Mudança de runtime: apagar `%APPDATA%\TenchuZRecomp\tenchu_game.dll`. Não testado no jogo.
+- v62: o pacote v61 levava `settings.h/.cpp`, `overlay.cpp`, `recomp_options.cpp` e `gamepad.cpp` de uma versão antiga e apagava campos novos (`lightSources`, `consoleGamma`, `cheats`, dead zones...), o que quebrou o build (`no member named 'lightSources'`). Refeito em cima das versões atuais do repositório original; só as linhas do botão/teclado mudam.
