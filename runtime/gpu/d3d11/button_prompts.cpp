@@ -1,6 +1,7 @@
 #include "button_prompts.h"
 
 #include "host/gamepad.h"
+#include "host/input.h"
 #include "host/settings.h"
 
 #include <algorithm>
@@ -364,6 +365,37 @@ const Glyph* glyph(char c) {
         g['-'] = {0.7f, {{{0, 0.5f}, {0.7f, 0.5f}}}};
         g['='] = {0.7f, {{{0, 0.22f}, {0.7f, 0.22f}}, {{0, 0.5f}, {0.7f, 0.5f}}, {{0, 0.78f}, {0.7f, 0.78f}}}};  // menu
         g['^'] = {0.6f, {{{0.3f, 1}, {0.3f, 0.05f}}, {{0.05f, 0.3f}, {0.3f, 0.02f}, {0.55f, 0.3f}}}};               // share
+        // Key caps (keyboard prompts): straight-segment letters, digits and arrows.
+        const float o = 0.15f;
+        g['O'] = g['0'] = {0.7f, {{{o, 0}, {0.55f, 0}, {0.7f, o}, {0.7f, 0.85f}, {0.55f, 1}, {o, 1}, {0, 0.85f}, {0, o}, {o, 0}}}};
+        g['C'] = {0.7f, {{{0.7f, o}, {0.55f, 0}, {o, 0}, {0, o}, {0, 0.85f}, {o, 1}, {0.55f, 1}, {0.7f, 0.85f}}}};
+        g['D'] = {0.7f, {{{0, 0}, {0, 1}, {0.45f, 1}, {0.7f, 0.75f}, {0.7f, 0.25f}, {0.45f, 0}, {0, 0}}}};
+        g['E'] = {0.7f, {{{0.7f, 0}, {0, 0}, {0, 1}, {0.7f, 1}}, {{0, 0.5f}, {0.5f, 0.5f}}}};
+        g['F'] = {0.7f, {{{0.7f, 0}, {0, 0}, {0, 1}}, {{0, 0.5f}, {0.5f, 0.5f}}}};
+        g['G'] = {0.7f, {{{0.7f, o}, {0.55f, 0}, {o, 0}, {0, o}, {0, 0.85f}, {o, 1}, {0.55f, 1}, {0.7f, 0.85f}, {0.7f, 0.5f}, {0.4f, 0.5f}}}};
+        g['H'] = {0.7f, {{{0, 0}, {0, 1}}, {{0.7f, 0}, {0.7f, 1}}, {{0, 0.5f}, {0.7f, 0.5f}}}};
+        g['I'] = {0.4f, {{{0, 0}, {0.4f, 0}}, {{0.2f, 0}, {0.2f, 1}}, {{0, 1}, {0.4f, 1}}}};
+        g['J'] = {0.7f, {{{0.7f, 0}, {0.7f, 0.8f}, {0.5f, 1}, {0.2f, 1}, {0, 0.8f}}}};
+        g['K'] = {0.7f, {{{0, 0}, {0, 1}}, {{0.7f, 0}, {0, 0.55f}}, {{0.2f, 0.4f}, {0.7f, 1}}}};
+        g['M'] = {0.9f, {{{0, 1}, {0, 0}, {0.45f, 0.6f}, {0.9f, 0}, {0.9f, 1}}}};
+        g['N'] = {0.7f, {{{0, 1}, {0, 0}, {0.7f, 1}, {0.7f, 0}}}};
+        g['P'] = {0.7f, {{{0, 1}, {0, 0}, {0.5f, 0}, {0.7f, o}, {0.7f, 0.4f}, {0.5f, 0.55f}, {0, 0.55f}}}};
+        g['Q'] = {0.8f, {{{o, 0}, {0.55f, 0}, {0.7f, o}, {0.7f, 0.85f}, {0.55f, 1}, {o, 1}, {0, 0.85f}, {0, o}, {o, 0}}, {{0.4f, 0.7f}, {0.8f, 1.05f}}}};
+        g['S'] = {0.7f, {{{0.7f, o}, {0.55f, 0}, {o, 0}, {0, o}, {0, 0.35f}, {o, 0.5f}, {0.55f, 0.5f}, {0.7f, 0.65f}, {0.7f, 0.85f}, {0.55f, 1}, {o, 1}, {0, 0.85f}}}};
+        g['T'] = {0.7f, {{{0, 0}, {0.7f, 0}}, {{0.35f, 0}, {0.35f, 1}}}};
+        g['U'] = {0.7f, {{{0, 0}, {0, 0.85f}, {o, 1}, {0.55f, 1}, {0.7f, 0.85f}, {0.7f, 0}}}};
+        g['V'] = {0.7f, {{{0, 0}, {0.35f, 1}, {0.7f, 0}}}};
+        g['W'] = {0.95f, {{{0, 0}, {0.22f, 1}, {0.47f, 0.35f}, {0.72f, 1}, {0.95f, 0}}}};
+        g['3'] = {0.65f, {{{0, 0.1f}, {o, 0}, {0.5f, 0}, {0.65f, o}, {0.65f, 0.35f}, {0.5f, 0.48f}, {0.25f, 0.5f}}, {{0.5f, 0.48f}, {0.65f, 0.62f}, {0.65f, 0.85f}, {0.5f, 1}, {o, 1}, {0, 0.9f}}}};
+        g['4'] = {0.7f, {{{0.5f, 1}, {0.5f, 0}, {0, 0.7f}, {0.7f, 0.7f}}}};
+        g['5'] = {0.62f, {{{0.62f, 0}, {0.05f, 0}, {0, 0.48f}, {0.4f, 0.42f}, {0.58f, 0.55f}, {0.62f, 0.8f}, {0.45f, 1}, {o, 1}, {0, 0.9f}}}};
+        g['6'] = {0.62f, {{{0.6f, 0.05f}, {0.4f, 0}, {o, 0}, {0, 0.2f}, {0, 0.8f}, {o, 1}, {0.45f, 1}, {0.62f, 0.8f}, {0.62f, 0.6f}, {0.45f, 0.45f}, {o, 0.45f}, {0, 0.6f}}}};
+        g['7'] = {0.65f, {{{0, 0}, {0.65f, 0}, {0.25f, 1}}}};
+        g['8'] = {0.6f, {{{o, 0.5f}, {0, 0.35f}, {0, o}, {o, 0}, {0.45f, 0}, {0.6f, o}, {0.6f, 0.35f}, {0.45f, 0.5f}, {o, 0.5f}, {0, 0.65f}, {0, 0.85f}, {o, 1}, {0.45f, 1}, {0.6f, 0.85f}, {0.6f, 0.65f}, {0.45f, 0.5f}}}};
+        g['9'] = {0.62f, {{{0.02f, 0.95f}, {0.22f, 1}, {0.47f, 1}, {0.62f, 0.8f}, {0.62f, 0.2f}, {0.47f, 0}, {0.17f, 0}, {0, 0.2f}, {0, 0.4f}, {0.17f, 0.55f}, {0.47f, 0.55f}, {0.62f, 0.4f}}}};
+        g['<'] = {0.5f, {{{0.5f, 0}, {0, 0.5f}, {0.5f, 1}}}};
+        g['>'] = {0.5f, {{{0, 0}, {0.5f, 0.5f}, {0, 1}}}};
+        g['v'] = {0.6f, {{{0.3f, 0}, {0.3f, 0.95f}}, {{0.05f, 0.7f}, {0.3f, 0.98f}, {0.55f, 0.7f}}}};
         return g;
     }();
     auto it = glyphs.find(c);
@@ -425,6 +457,23 @@ void drawText(Image& image, const std::string& text, float cx, float cy, float b
     }
 }
 
+// The key bound to the Xbox control a prompt shows ("" when unbound or not a bound control).
+std::string keyFor(int icon) {
+    switch (icon) {
+    case A: return host::promptKeyLabel("a");
+    case B: return host::promptKeyLabel("b");
+    case X: return host::promptKeyLabel("x");
+    case Y: return host::promptKeyLabel("y");
+    case LB: return host::promptKeyLabel("lb");
+    case RB: return host::promptKeyLabel("rb");
+    case LT: return host::promptKeyLabel("lt");
+    case RT: return host::promptKeyLabel("rt");
+    case Start: return host::promptKeyLabel("start");
+    case Back: return host::promptKeyLabel("back");
+    default: return {};
+    }
+}
+
 // A coloured face button: the body turns dark grey (keeping its shading), then the symbol.
 void drawFace(Image& image, const std::vector<int>* labels, const Found& f, Style style) {
     const float cx = f.x + f.w / 2.f, cy = f.y + f.h / 2.f, r = (std::min)(f.w, f.h) / 2.f;
@@ -438,7 +487,12 @@ void drawFace(Image& image, const std::vector<int>* labels, const Found& f, Styl
     if (body.empty()) return;
     std::nth_element(body.begin(), body.begin() + body.size() / 2, body.end());
     const float median = body[body.size() / 2];
-    const float base = style == Style::PlayStation ? 40 : 66;
+    std::string key;
+    if (style == Style::Keyboard) {
+        key = keyFor(f.icon);
+        if (key.empty()) return;
+    }
+    const float base = style == Style::PlayStation ? 40 : style == Style::Keyboard ? 52 : 66;
     for (int y = f.y; y < f.y + f.h; ++y)
         for (int x = f.x; x < f.x + f.w; ++x) {
             uint8_t* p = image.at(x, y);
@@ -490,6 +544,10 @@ void drawFace(Image& image, const std::vector<int>* labels, const Found& f, Styl
             });
             break;
         }
+    } else if (style == Style::Keyboard) {
+        // The key bound to the button, on a dark key cap.
+        static const uint8_t white[3] = {240, 240, 240};
+        drawText(image, key, cx, cy, r * 1.55f, r * 0.95f, white);
     } else {
         // Nintendo's letters sit the other way round: south B, east A, west Y, north X.
         static const uint8_t white[3] = {240, 240, 240};
@@ -501,6 +559,11 @@ void drawFace(Image& image, const std::vector<int>* labels, const Found& f, Styl
 // LB/RB/LT/RT and Start/Back: the light body keeps its shape; its dark marking is painted over with
 // the body colour and the new label drawn in the marking's colour.
 void drawLabelled(Image& image, const Found& f, Style style) {
+    std::string keyLabel;
+    if (style == Style::Keyboard) {
+        keyLabel = keyFor(f.icon);
+        if (keyLabel.empty()) return;
+    }
     std::vector<uint8_t> values;
     for (int y = f.y; y < f.y + f.h; ++y)
         for (int x = f.x; x < f.x + f.w; ++x)
@@ -535,7 +598,7 @@ void drawLabelled(Image& image, const Found& f, Style style) {
             if (p[3] > 200 && luma(p) < body - 8) std::memcpy(p, fill, 3);
         }
     const bool ps = style == Style::PlayStation;
-    const char* label = "";
+    std::string label;
     switch (f.icon) {
     case LB: label = ps ? "L1" : "L"; break;
     case RB: label = ps ? "R1" : "R"; break;
@@ -544,6 +607,7 @@ void drawLabelled(Image& image, const Found& f, Style style) {
     case Start: label = ps ? "=" : "+"; break;
     default: label = ps ? "^" : "-"; break;
     }
+    if (style == Style::Keyboard) label = keyLabel;
     const float cx = (mx0 + mx1 + 1) / 2.f, cy = (my0 + my1 + 1) / 2.f;
     const float boxW = float(ix1 - ix0) * 0.95f, boxH = float(my1 - my0 + 1) * (f.icon == Start || f.icon == Back ? 0.9f : 1.f);
     drawText(image, label, cx, cy, boxW, boxH, mark);
@@ -581,7 +645,9 @@ void decodeBlocks(uint32_t format, uint32_t width, uint32_t height, const uint8_
 
 Style style() {
     const int chosen = host::settings().buttonPrompts;
-    if (chosen >= 1 && chosen <= 3) return Style(chosen - 1);
+    if (chosen >= 1 && chosen <= 4) return Style(chosen - 1);
+    // Auto: whichever of keyboard/mouse and pad was pressed last (Xbox until one has been).
+    if (host::lastInputDevice() == host::InputDevice::Keyboard) return Style::Keyboard;
     switch (host::lastControllerFamily()) {
     case host::ControllerFamily::PlayStation: return Style::PlayStation;
     case host::ControllerFamily::Nintendo: return Style::Nintendo;
@@ -593,8 +659,19 @@ uint32_t generation() {
     const int now = int(style());
     const int before = g_lastStyle.exchange(now);
     if (before != now && before != -1) {
-        logf("[prompts] button prompts: %s", now == 1 ? "PlayStation" : now == 2 ? "Nintendo" : "Xbox");
+        logf("[prompts] button prompts: %s", now == 1 ? "PlayStation" : now == 2 ? "Nintendo" : now == 3 ? "Keyboard" : "Xbox");
         ++g_generation;
+    }
+    if (now == int(Style::Keyboard)) {
+        // Rebinding a key in the F1 menu redraws the key caps.
+        static std::string signature;  // texture cache thread only
+        std::string now_;
+        for (const char* control : {"a", "b", "x", "y", "lb", "rb", "lt", "rt", "start", "back"})
+            now_ += host::promptKeyLabel(control) + ",";
+        if (now_ != signature) {
+            if (!signature.empty()) ++g_generation;
+            signature = now_;
+        }
     }
     return g_generation.load();
 }

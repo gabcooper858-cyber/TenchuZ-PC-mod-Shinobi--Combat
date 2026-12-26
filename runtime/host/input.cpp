@@ -5,6 +5,7 @@
 #include <array>
 #include <atomic>
 #include <chrono>
+#include <cctype>
 #include <cmath>
 #include <mutex>
 #include <sstream>
@@ -129,6 +130,7 @@ bool handleInputMessage(HWND window, UINT message, WPARAM wParam, LPARAM lParam)
         }
         s.keys[wParam & 0xFF] = true;
         s.active = true;
+        noteInputDevice(InputDevice::Keyboard);
         return message == WM_KEYDOWN;
     case WM_KEYUP:
     case WM_SYSKEYUP:
@@ -148,6 +150,7 @@ bool handleInputMessage(HWND window, UINT message, WPARAM wParam, LPARAM lParam)
                        : message == WM_MBUTTONDOWN ? VK_MBUTTON
                        : (GET_XBUTTON_WPARAM(wParam) == XBUTTON1 ? VK_XBUTTON1 : VK_XBUTTON2);
         s.keys[code] = true;
+        noteInputDevice(InputDevice::Keyboard);
         return true;
     }
     case WM_LBUTTONUP: s.keys[VK_LBUTTON] = false; return true;
@@ -190,6 +193,49 @@ bool handleInputMessage(HWND window, UINT message, WPARAM wParam, LPARAM lParam)
 }
 
 bool keyboardMouseActive() { return state().active; }
+
+namespace {
+std::atomic<int> g_device{int(InputDevice::None)};
+std::atomic<long long> g_deviceChangedMs{0};
+long long nowMs() {
+    return std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now().time_since_epoch()).count();
+}
+}  // namespace
+
+void noteInputDevice(InputDevice device) {
+    const int current = g_device.load(std::memory_order_relaxed);
+    if (current == int(device)) return;
+    const long long now = nowMs();
+    if (current != int(InputDevice::None) && now - g_deviceChangedMs.load(std::memory_order_relaxed) < 1200) return;
+    g_device.store(int(device), std::memory_order_relaxed);
+    g_deviceChangedMs.store(now, std::memory_order_relaxed);
+}
+
+InputDevice lastInputDevice() { return InputDevice(g_device.load(std::memory_order_relaxed)); }
+
+std::string promptKeyLabel(const char* control) {
+    auto& s = state();
+    int code = 0;
+    {
+        std::lock_guard lock(s.mutex);
+        for (int i = 0; i < ControlCount; ++i)
+            if (std::string(kControlNames[i]) == control && !s.bindings[i].empty()) code = s.bindings[i][0];
+    }
+    if (!code) return {};
+    const std::string name = keyName(code);
+    if (name.empty()) return {};
+    if (name.size() == 1) return std::string(1, char(std::toupper(static_cast<unsigned char>(name[0]))));
+    static const std::pair<const char*, const char*> labels[] = {
+        {"space", "SPC"}, {"enter", "ENT"}, {"escape", "ESC"}, {"tab", "TAB"}, {"shift", "SHF"},
+        {"ctrl", "CTL"}, {"alt", "ALT"}, {"backspace", "BKS"}, {"up", "^"}, {"down", "v"},
+        {"left", "<"}, {"right", ">"}, {"mouse1", "M1"}, {"mouse2", "M2"}, {"mouse3", "M3"},
+        {"mouse4", "M4"}, {"mouse5", "M5"}};
+    for (const auto& [from, to] : labels)
+        if (name == from) return to;
+    std::string upper = name;  // f1..f12
+    for (char& c : upper) c = char(std::toupper(static_cast<unsigned char>(c)));
+    return upper;
+}
 
 void reloadKeyBindings() {
     auto& s = state();

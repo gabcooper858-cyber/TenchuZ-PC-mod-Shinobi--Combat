@@ -14,9 +14,9 @@
 
 namespace tz::gpu::button_prompts {
 
-enum class Style : int { Xbox = 0, PlayStation = 1, Nintendo = 2 };
+enum class Style : int { Xbox = 0, PlayStation = 1, Nintendo = 2, Keyboard = 3 };
 
-// The prompts to draw now: [input] button_prompts, or with "auto" the last controller used.
+// The prompts to draw now: [input] button_prompts, or with "auto" the device last used (keyboard/mouse or the pad family).
 Style style();
 // Changes when the style changes, or when the icon sheet was first seen while another style is on:
 // the texture cache then rebuilds every upload.

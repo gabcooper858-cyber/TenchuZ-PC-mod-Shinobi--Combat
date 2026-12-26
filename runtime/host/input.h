@@ -20,6 +20,15 @@ void initializeInput(HWND window);
 bool keyboardMouseActive();
 // Current state; mouse motion since the previous call becomes right stick deflection.
 VirtualPad keyboardMouseState();
+// The device last pressed, for the button prompts ([input] button_prompts = auto): a key or mouse
+// button, or a pad button / stick well off centre. A switch is accepted at most every 1.2 s, so
+// both can be used together without the prompts flickering.
+enum class InputDevice { None, Keyboard, Pad };
+void noteInputDevice(InputDevice device);
+InputDevice lastInputDevice();
+// Short upper-case name of the first key bound to a control of [keyboard] ("a", "lb", "start"...),
+// such as "SPC", "M1", "F" or "TAB"; "" when nothing is bound.
+std::string promptKeyLabel(const char* control);
 // Combines a controller state with the keyboard/mouse one.
 void mergePad(VirtualPad& into, const VirtualPad& other);
 

@@ -140,8 +140,6 @@ std::vector<Category> build() {
         filter.set = [](Settings& st, int index) { st.upscaleBicubic = index == 0; };
         display.items.push_back(filter);
     }
-    display.items.push_back(toggle("Console Gamma", "The brightness curve the game sets for the\nconsole's video output (brighter shadows).",
-                                   &Settings::consoleGamma));
     display.items.push_back(toggle("HDR", "HDR10 output. Needs \"Use HDR\" turned on\nin the Windows display settings.", &Settings::hdr));
     {
         auto nits = [](int v) { return v ? std::to_string(v) + " nits" : std::string("Auto"); };
@@ -250,8 +248,6 @@ std::vector<Category> build() {
         distance.enabled = [] { return settings().haze > 0; };
         color.items.push_back(distance);
     }
-    color.items.push_back(list<int>("Light Sources", "Light that lanterns and lamps cast on walls\nand floors. 0%: their light off.",
-                                    &Settings::lightSources, range(0, 300, 10), percent));
     out.push_back(color);
 
     Category audio{"Audio", "Master volume and speakers.", {}};
@@ -281,9 +277,9 @@ std::vector<Category> build() {
         // [input] button_prompts: the buttons drawn in the game's hints (gpu/d3d11/button_prompts.cpp).
         Item prompts;
         prompts.label = "Button Prompts";
-        prompts.help = "Buttons shown in hints and tutorials.\nAuto: the controller you use.";
-        prompts.choices = {"Auto", "Xbox", "PlayStation", "Nintendo"};
-        prompts.current = [](const Settings& st) { return std::clamp(st.buttonPrompts, 0, 3); };
+        prompts.help = "Buttons shown in hints and tutorials.\nAuto: the keyboard or controller you last used.";
+        prompts.choices = {"Auto", "Xbox", "PlayStation", "Nintendo", "Keyboard"};
+        prompts.current = [](const Settings& st) { return std::clamp(st.buttonPrompts, 0, 4); };
         prompts.set = [](Settings& st, int index) { st.buttonPrompts = index; };
         input.items.push_back(prompts);
     }
@@ -404,7 +400,7 @@ std::vector<Category> build() {
     {
         Item playAs;
         playAs.label = "Play As";
-        playAs.help = "A game character as your ninja. Once a\nsave is loaded, it needs a restart.";
+        playAs.help = "One of the game's own characters as your\nninja, from the next hideout or mission.";
         playAs.choices = {"Your Ninja"};
         std::vector<std::string> ids = {""};
         for (const auto& c : playas::characters()) {
@@ -460,7 +456,6 @@ bool restartPending() {
     const Settings& now = settings();
     const Settings& start = startSettings();
     if (mods::restartNeeded()) return true;
-    if (playas::restartNeeded()) return true;  // the game loads the player model once (issue #26)
     // Switching to or from 30 changes the presentation interval, fixed at start (settings.cpp).
     if ((now.frameRateLimit == 30) != (start.frameRateLimit == 30) && chosenFrameRateLimit() == now.frameRateLimit)
         return true;

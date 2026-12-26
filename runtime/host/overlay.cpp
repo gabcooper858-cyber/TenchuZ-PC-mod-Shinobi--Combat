@@ -700,8 +700,8 @@ bool drawControls(Settings& st) {
     changed |= ImGui::SliderInt("Vibration", &st.rumble, 0, 100, st.rumble ? "%d%%" : "off");
     {
         // Same key as Options > Recomp Settings > Controls (gpu/d3d11/button_prompts.cpp redraws the icons).
-        static const char* const kPromptStyles[] = {"Auto (the controller in use)", "Xbox", "PlayStation", "Nintendo"};
-        changed |= ImGui::Combo("Button prompts", &st.buttonPrompts, kPromptStyles, 4);
+        static const char* const kPromptStyles[] = {"Auto (the device in use)", "Xbox", "PlayStation", "Nintendo", "Keyboard"};
+        changed |= ImGui::Combo("Button prompts", &st.buttonPrompts, kPromptStyles, 5);
     }
 #ifdef __ANDROID__
     {

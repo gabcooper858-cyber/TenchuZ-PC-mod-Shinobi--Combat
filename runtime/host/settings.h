@@ -32,7 +32,6 @@ struct Settings {
     int hdrPaperWhiteNits = 0;    // mid tones and the menu (0 = Windows' SDR content brightness)
     int hdrHighlights = 100;      // highlight expansion of the 3D scene, percent (0 = none)
     bool upscaleBicubic = true;   // upscale_filter: bicubic (Catmull-Rom) or bilinear
-    bool consoleGamma = true;     // apply the display ramp the game gives the video output (gpu::displayRamp)
     // Graphics: effects the original does not have, on the 3D scene only (post_effects.h)
     bool ambientOcclusion = false;  // screen-space ambient occlusion
     int aoStrength = 100;         // percent
@@ -53,8 +52,6 @@ struct Settings {
     int haze = 0;                 // atmospheric haze, percent (0 = off)
     int hazeDistance = 6000;      // game units (about centimeters) at which the haze is 63% thick
     uint32_t hazeColor = 0x4A5C80;  // 0xRRGGBB
-    int lightSources = 100;       // percent, 0..300: baked light of lanterns and lamps (light maps above
-                                  // the moonlight level); rendered, not graded: shows as the game runs
     // Game
     std::string disc;             // the disc image chosen on the first start (UTF-8)
     GameLanguage language = GameLanguage::English;  // applied at the next start
@@ -67,7 +64,7 @@ struct Settings {
     float mouseSensitivity = 1.0f;
     bool invertMouseY = false;
     int rumble = 100;             // controller vibration strength, percent (0 = off)
-    int buttonPrompts = 0;        // 0 auto (the controller in use), 1 Xbox, 2 PlayStation, 3 Nintendo
+    int buttonPrompts = 0;        // 0 auto (the device in use: keyboard or pad), 1 Xbox, 2 PlayStation, 3 Nintendo, 4 keyboard
     // Android's on-screen touch controls (android/.../TouchControls.java, host/touch_pad.h).
     int touchControls = 0;        // 0 auto (hidden once a controller is used), 1 on, 2 off
     int touchOpacity = 55;        // percent, 20-100

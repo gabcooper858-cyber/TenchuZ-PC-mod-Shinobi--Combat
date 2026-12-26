@@ -1,4 +1,5 @@
 #include "host/gamepad.h"
+#include "host/input.h"
 #include "host/overlay.h"
 #include "host/settings.h"
 #include "host/touch_pad.h"
@@ -220,6 +221,7 @@ void inputMain() {
                 const VirtualPad& raw = snapshot[i].raw;
                 bool used = raw.buttons != 0 || raw.leftTrigger > 64 || raw.rightTrigger > 64;
                 for (int16_t axis : raw.thumbs) used |= axis > 16000 || axis < -16000;
+                if (used) noteInputDevice(InputDevice::Pad);
                 if (used || g_family.load(std::memory_order_relaxed) < 0) {
                     const int family = int(familyOf(g.pads[i].handle));
                     if (g_family.exchange(family) != family && used)
