@@ -464,3 +464,18 @@ on ceilings, in the sky, in the middle of a wall) but cut real hooks too.
 - Com `net_safe = true` (padrão) e partida em rede: o gancho usa a macro de botões do jogo (R3 de mira, depois LB) em vez do arremesso/puxada própria; sem caminhada ao mirar (o analógico fica com o jogo); guarda rápida, corte de atordoamento e tetos de atordoamento não forçam estado. Entradas (LT bloqueia, lock-on, câmera, espiada) seguem iguais. Log: `[net-safe] ...` na troca.
 - Não mexe nos multiplicadores (corrida, pulo, dano): valem para quem tem o mod; para evitar diferença entre máquinas os dois jogadores devem usar a mesma versão e o mesmo `combat.ini`.
 - Não testado em partida a dois.
+
+## v59 (hot fix)
+- Marker and hook reach: `hook_marker_range` (default 800 units, 3D from the chest; a character is about 175 tall; 0 = off). Until v58 the marker covered the game's whole reach
+  (`grapple_range` 1.5 x 1100 = 1650 units). The plugin hands the limit to the runtime as a ban entry with radius -2 (the value is the distance); the point search drops
+  candidates farther than that, and the marker's size follows it (full size within a quarter of the range, small and dim at the range).
+- Ground hook, throw wait: the log of v58 shows state 35 at 1.87-2.87 s in every ground hook, later the later the "timer skip" was written (skip at 0.27 s -> 1.87 s, at 0.53 s -> 2.87 s): the skip
+  of +0x10E8 does nothing useful, and the discovery lines found no field that counts the time (+0x10E8 stays 0.0-0.9 in the throw state). `hook_native_force = true` (default) requests
+  state 35 after the throw animation (the same request that works from the air); if the game is still in state 34 0.3 s later the timer skip is used again (the log says which).
+- Aim zoom and thrown items: the over-the-shoulder aim camera moved the eye back (150) and to the side (45) and left the target where it was, only 100 units ahead of the head, so the
+  view direction was turned by atan(45 / 250), about 10 degrees to the side and 3 down. Everything the game throws along the view (shuriken, arrows) went that far off the aim; the hook
+  had its own correction. The target now moves with the eye (a pure translation), the direction is the head's. What is left is the parallax of the offset: the item flies along the
+  aim line from the head, not from the shoulder camera (`aim_shoulder_offset` 45 makes it pass 45 units beside the crosshair line; a smaller offset shrinks that).
+- Door peek: when there is no door the character stays in the aim view until the second R3: the probe waited 500 ms, then held R3 for 200 ms. The game answers a door in 33-34 ms in the
+  logs, so the wait is 260 ms and the cancel press 140 ms. With a door nothing changed: the log shows the walk to the door with the third-person view (about 0.9 s, the last 0.6 s moves
+  less than 4 units) and the first-person view (kind 13) only after it; that part is the game's own camera, and is not touched yet.

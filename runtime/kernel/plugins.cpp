@@ -91,7 +91,7 @@ void loadAll() {
     api.hookNormal = &plugins::probedHookNormal;
     api.hookSurface = &plugins::probedHookSurface;
     api.localPlayer = &plugins::localPlayer;
-    api.netPlay = +[]() -> int { return 0; };  // TEMPORARY: net::playActive() is missing (imports_net.cpp, net/session.h)
+    api.netPlay = +[]() -> int { return net::playActive() ? 1 : 0; };
     g_modsDir = host::modsDirectory().string();
     api.modsDirUtf8 = g_modsDir.c_str();
 

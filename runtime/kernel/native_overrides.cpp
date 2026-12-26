@@ -332,6 +332,11 @@ bool hookFan(PPCContext& ctx, uint8_t* base, uint32_t player, PPCFunc* verdict, 
         const bool normalOk = nl > 0.8f && nl < 1.2f;
         if (normalOk && maxNormalY < 1.0f && std::fabs(r.normal[1]) / nl > maxNormalY) { ++s_rejHoriz; note("horizontal"); return true; }
         for (int i = 0; i < banCount; ++i) {
+            if (bans[i * 4 + 3] < -1.5f) {   // radius -2: how far the hook point may be from the player's chest (v59: the marker covered far too much)
+                const float rx = r.hit[0] - loadFloat(player + 0x70), ry = r.hit[1] - (loadFloat(player + 0x74) + 120.0f), rz = r.hit[2] - loadFloat(player + 0x78);
+                if (rx * rx + ry * ry + rz * rz > bans[i * 4] * bans[i * 4]) { ++s_rejPos; note("too far"); return true; }
+                continue;
+            }
             if (bans[i * 4 + 3] < 0.0f) {   // a height limit above the player's feet
                 if (r.hit[1] - loadFloat(player + 0x74) > bans[i * 4]) { ++s_rejPos; note("height"); return true; }
                 continue;
@@ -603,6 +608,11 @@ bool hookFan(PPCContext& ctx, uint8_t* base, uint32_t player, PPCFunc* verdict, 
                     int d = edgeDecide(topRay, top);
                     if (d != 0) {   // what the player reported with Back (small spheres) and the optional height limit still count
                         for (int bi = 0; bi < banCount; ++bi) {
+                            if (bans[bi * 4 + 3] < -1.5f) {   // radius -2: the distance limit from the chest
+                                const float rx = top[0] - loadFloat(player + 0x70), ry = top[1] - (loadFloat(player + 0x74) + 120.0f), rz = top[2] - loadFloat(player + 0x78);
+                                if (rx * rx + ry * ry + rz * rz > bans[bi * 4] * bans[bi * 4]) { d = 0; break; }
+                                continue;
+                            }
                             if (bans[bi * 4 + 3] < 0.0f) { if (top[1] - loadFloat(player + 0x74) > bans[bi * 4]) { d = 0; break; } continue; }
                             const float bx = top[0] - bans[bi * 4], by = top[1] - bans[bi * 4 + 1], bz = top[2] - bans[bi * 4 + 2];
                             if (bx * bx + by * by + bz * bz < bans[bi * 4 + 3] * bans[bi * 4 + 3]) { d = 0; break; }
@@ -1081,7 +1091,14 @@ void hookAssistProbe(PPCContext& ctx, uint8_t* base) {
                 const float ex = point[0] - loadFloat(pl + 0x70), ey = point[1] - (loadFloat(pl + 0x74) + 120.0f), ez = point[2] - loadFloat(pl + 0x78);
                 dist = std::sqrt(ex * ex + ey * ey + ez * ez);
             }
-            host::overlay::setHookMarkerRange(dist, reach2 > 1.0e4f && reach2 < 1.0e8f ? std::sqrt(reach2) : 0.0f);
+            float reach = reach2 > 1.0e4f && reach2 < 1.0e8f ? std::sqrt(reach2) : 0.0f;
+            {   // the plugin's own distance limit (ban radius -2) is the reach the marker's size follows
+                float lim[96];
+                const int nl = plugins::hookBans(lim, 24);
+                for (int li = 0; li < nl; ++li)
+                    if (lim[li * 4 + 3] < -1.5f && lim[li * 4] > 100.0f && (reach <= 0.0f || lim[li * 4] < reach)) reach = lim[li * 4];
+            }
+            host::overlay::setHookMarkerRange(dist, reach);
         }
         host::overlay::setHookMarker(!has || onScreen, has, tx, ty);  // not drawn while the point is out of view
     } else if (changed) {

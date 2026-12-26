@@ -121,6 +121,8 @@ struct Config {
     float hookMaxNormalY = 0.5f;     // the hook point's surface must be a wall: |normal.y| above this (ceilings, floors, roof tops) is refused; 1 = off
     std::vector<float> hookRejectPos;       // (x, y, z, radius) spheres: hook points inside are refused
     float hookMaxHeight = 0.0f;             // hook points higher than this above the player's feet are refused (0 = off); the 3 reports so far were 426-472 up
+    float hookMarkerRange = 800.0f;         // v59: the marker and the hook only reach points this close (3D, from the chest); 0 = the game's own reach
+    bool hookNativeForce = true;            // v59: after the throw animation the zip state (35) is requested instead of waiting for the game's ~2 s timer
     float hookBanRadius = 150.0f;           // radius of the sphere a Back report bans (v53: 600, which hid whole walls)
     bool hookPlaneCheck = false;            // old filter (edge mode off): every point must sit on a real wall: three nearby hits make a plane
     bool hookEdgeMode = true;               // a hook point must be an EDGE: the top of a wall, the tip of an eave (judged with rays of the plugin's own)
@@ -367,6 +369,12 @@ hook_plane_check = false
 ; v54: a hook point has to be an edge (the top of a wall, the tip of an eave), judged by rays the plugin casts itself; the lists above (attributes,
 ; spheres, height, plane) are only used when this is false or when the own rays do not work (the log says so).
 hook_edge_mode = true
+; v59: how far a hook point may be, in units from the chest (a character is about 175 tall). The marker (and the throw) only reach this far; the game's own
+; reach is grapple_range x 1100 = 1650. 0 = no limit of the plugin's own.
+hook_marker_range = 800
+; v59: after the throw animation the zip (state 35) is requested at once; the game's own throw state waits about 2 s (the log: state 35 at 1.9-2.9 s whatever
+; the timer skip did). If the game does not take it, the old timer skip is used again.
+hook_native_force = true
 ; In the air the hop at the arrival made the character flick up and slide off; false keeps it at the point instead.
 hook_coast_air = false
 hook_coast_forward = 220
@@ -526,6 +534,8 @@ void load() {
         else if (key == "hook_ban_radius") c.hookBanRadius = std::clamp(parseFloat(value, c.hookBanRadius), 50.0f, 3000.0f);
         else if (key == "hook_plane_check") c.hookPlaneCheck = parseBool(value, c.hookPlaneCheck);
         else if (key == "hook_edge_mode") c.hookEdgeMode = parseBool(value, c.hookEdgeMode);
+        else if (key == "hook_marker_range") c.hookMarkerRange = std::clamp(parseFloat(value, c.hookMarkerRange), 0.0f, 5000.0f);
+        else if (key == "hook_native_force") c.hookNativeForce = parseBool(value, c.hookNativeForce);
         else if (key == "hook_fling") c.hookFling = parseBool(value, c.hookFling);
         else if (key == "hook_coast") c.hookCoast = parseBool(value, c.hookCoast);
         else if (key == "hook_coast_air") c.hookCoastAir = parseBool(value, c.hookCoastAir);
@@ -1246,10 +1256,14 @@ void adjustCamera(float* eye, float* target) {
         for (int i = 0; i < 3; ++i) e2[i] = eye[i] - fw[i] * c.aimDistance + rt[i] * side;
         e2[1] += c.aimHeight;
         // glide from the last follow camera (eye and target) to the zoom camera
+        // v59: the target moves with the eye (the view is only translated). Until v58 the target stayed where it was, only 100 units ahead of the head, so the
+        // view direction (and with it everything the game throws along the view: shuriken, arrows) was turned by atan(offset / (100 + distance)): about 10 degrees
+        // to the side and 3 down with the defaults.
         for (int i = 0; i < 3; ++i) {
             const float tEye = g_thirdPerson[i], tTar = g_thirdPerson[4 + i];
+            const float t2 = e2[i] + fw[i] * away;
             eye[i] = tEye + (e2[i] - tEye) * blend;
-            target[i] = tTar + (target[i] - tTar) * blend;
+            target[i] = tTar + (t2 - tTar) * blend;
         }
         static bool logged = false;
         if (!logged) { logged = true; logf("[aim] over-the-shoulder zoom on (head distance %.0f)", headDist); }
@@ -1350,6 +1364,8 @@ struct Pull {
     float nativePt[3] = {0, 0, 0};
     float nativeWait = 0.4f;        // seconds of the game's throw state before the zip is let go
     bool nativeSkipped = false;
+    bool forced = false, forceFailed = false;   // state 35 was requested during the throw state / the game did not take it
+    double forcedAt = 0.0;
     float lastTravel[2] = {0, 1};   // ground-plane direction of the last travel (the hop continues it)
     bool nativeAir = false;         // the game's own zip was started from the air (state 35 straight away)
     bool airAccepted = false;       // ... and it has moved the player
@@ -1684,6 +1700,8 @@ void startPull() {
     g_pull.nativeT = 0.0;
     g_pull.nativeLastState = 0xFFFFFFFF;
     g_pull.nativeSkipped = false;
+    g_pull.forced = false;
+    g_pull.forceFailed = false;
     {
         const float dxp = pt[0] - loadFloat(pl + 0x70), dyp = pt[1] - loadFloat(pl + 0x74), dzp = pt[2] - loadFloat(pl + 0x78);
         const float d = std::sqrt(dxp * dxp + dyp * dyp + dzp * dzp);
@@ -1777,8 +1795,23 @@ void nativeFrame(uint32_t pl, double dt) {
     // The game's throw state waits until a timer (float at +0x10E8, ms, zeroed by an earlier step of the state) passes 2000 before
     // the zip starts. Once the hook has had the time it needs, the timer is set past that.
     if (st == 34 && g_pull.nativeT >= g_pull.nativeWait && !(config().hookNativeWait > 1.99f)) {
-        storeFloat(pl + 0x10E8, 2100.0f);
-        if (!g_pull.nativeSkipped) { g_pull.nativeSkipped = true; logf("[hook-native] throw timer skipped ahead after %.2f s (the game's own wait is 2 s)", g_pull.nativeT); }
+        // v59: the timer skip never worked (state 35 came at 1.9-2.9 s in every log, later the later the skip). The zip state is requested instead,
+        // as it is from the air (where it works); if the game stays in the throw state 0.3 s after that, the timer skip below is used again.
+        if (config().hookNativeForce && g_api->setState && !g_pull.forceFailed) {
+            if (!g_pull.forced) {
+                g_pull.forced = true;
+                g_pull.forcedAt = g_pull.nativeT;
+                g_api->setState(35);
+                logf("[hook-native] throw wait cut: state 35 requested after %.2f s (the game's own wait is about 2 s)", g_pull.nativeT);
+            } else if (g_pull.nativeT - g_pull.forcedAt > 0.30) {
+                g_pull.forceFailed = true;
+                logf("[hook-native] the game stayed in the throw state 0.30 s after state 35 was requested: the timer skip again");
+            }
+        }
+        if (!config().hookNativeForce || g_pull.forceFailed) {
+            storeFloat(pl + 0x10E8, 2100.0f);
+            if (!g_pull.nativeSkipped) { g_pull.nativeSkipped = true; logf("[hook-native] throw timer skipped ahead after %.2f s (the game's own wait is 2 s)", g_pull.nativeT); }
+        }
     }
     if (!g_pull.nativeSeen) {
         if (g_pull.nativeT > 0.45) {   // the game did not take it: the plugin's own pull
@@ -2175,6 +2208,7 @@ int hookBans(float* out, int max) {
     if (!c.enabled) return 0;
     int n = 0;
     if (c.hookMaxHeight > 0.0f && max > 0) { out[0] = c.hookMaxHeight; out[1] = out[2] = 0.0f; out[3] = -1.0f; n = 1; }   // radius -1: a height limit
+    if (c.hookMarkerRange > 0.0f && n < max) { out[n * 4] = c.hookMarkerRange; out[n * 4 + 1] = out[n * 4 + 2] = 0.0f; out[n * 4 + 3] = -2.0f; ++n; }   // radius -2: a distance limit
     for (size_t i = 0; i + 3 < c.hookRejectPos.size(); i += 4) if (n < max) { for (int k = 0; k < 4; ++k) out[n * 4 + k] = c.hookRejectPos[i + k]; ++n; }
     for (size_t i = 0; i + 3 < g_bannedPos.size(); i += 4) if (n < max) { for (int k = 0; k < 4; ++k) out[n * 4 + k] = g_bannedPos[i + k]; ++n; }
     return n;
@@ -2256,8 +2290,8 @@ void filterPad(TzPad* pad) {
         }
         if (probing) {   // is there a door? the game answers with state 45 within about 150 ms; if not, R3 again before the first-person view opens
             if (st == 45) { probing = false; g_peekHideUntil = 0; logf("[peek] door found (state 45 after %lld ms)", (long long)(now - probeAt)); }
-            else if (!cancelSent && now - probeAt > 500) {
-                cancelSent = true; cancelAt = now; r3From = now; r3Until = now + 200;
+            else if (!cancelSent && now - probeAt > 260) {   // v59: the game answers a door within 35-150 ms (500 ms kept the character in the aim view)
+                cancelSent = true; cancelAt = now; r3From = now; r3Until = now + 140;
                 g_peekHideUntil = now + 1200;
                 logf("[peek] no door (state %u after %lld ms): R3 again to leave the aim view", st, (long long)(now - probeAt));
             } else if (cancelSent && now - cancelAt > 1000) { probing = false; g_peekHideUntil = 0; }
