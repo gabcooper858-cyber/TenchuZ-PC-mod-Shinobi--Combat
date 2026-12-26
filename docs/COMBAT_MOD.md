@@ -479,3 +479,7 @@ on ceilings, in the sky, in the middle of a wall) but cut real hooks too.
 - Door peek: when there is no door the character stays in the aim view until the second R3: the probe waited 500 ms, then held R3 for 200 ms. The game answers a door in 33-34 ms in the
   logs, so the wait is 260 ms and the cancel press 140 ms. With a door nothing changed: the log shows the walk to the door with the third-person view (about 0.9 s, the last 0.6 s moves
   less than 4 units) and the first-person view (kind 13) only after it; that part is the game's own camera, and is not touched yet.
+
+## v60 (correção do pacote)
+
+- O erro de compilação do v59 (`no member named 'playActive' in namespace 'tz::net'`) veio do **meu pacote do v57**: faltavam nele `runtime/kernel/imports_net.cpp` e `runtime/net/session.h` (definição e declaração de `net::playActive()`). O pacote passa a levá-los. Nenhuma lógica nova.

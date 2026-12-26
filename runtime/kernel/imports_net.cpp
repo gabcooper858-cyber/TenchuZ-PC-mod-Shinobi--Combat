@@ -92,6 +92,9 @@ struct SocketObject : KernelObject {
     sockaddr_in titleBind{};
     std::map<uint32_t, std::chrono::steady_clock::time_point> peers;
 };
+// The title's game traffic (UDP port 11000): when it was last seen, in steady-clock milliseconds. net::playActive() reads it.
+std::atomic<int64_t> g_playTrafficMs{0};
+int64_t steadyMs() { return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
 struct NetworkState {
     std::mutex mutex;
     std::vector<std::weak_ptr<SocketObject>> sockets;
@@ -199,6 +202,10 @@ void beginDisconnect(uint32_t handle) {
         int rc = shutdown(s->native, 1); // SD_SEND / SHUT_WR; allow the receive drain.
         TZ_TRACE("net", "[net] disconnect handle=%X send shutdown=%d", handle, rc);
     }
+}
+bool playActive() {   // a network game is running: the title's game packets went out or came in within the last 3 s
+    const int64_t last = g_playTrafficMs.load();
+    return last != 0 && steadyMs() - last < 3000;
 }
 bool enabled() {
     // Decided at start (net/config.h): the launcher's environment or Esc > Multiplayer.
@@ -498,6 +505,7 @@ TZ_IMPORT(NetDll_sendto) {
                             reinterpret_cast<sockaddr*>(&addr), sizeof(addr)));
         if (rc >= 0) sent = rc;
         if (ntohs(addr.sin_port) == 11004) TZ_TRACE("net", "[net] discovery send ip=%08X bytes=%d", ntohl(ip), rc);
+        if (rc >= 8 && ntohs(addr.sin_port) == 11000) g_playTrafficMs.store(steadyMs());
         if (ntohs(addr.sin_port) == 11000 && ctx.r6.u32 >= 8)
             TZ_TRACE("netpack", "[netpack] send h=%X ip=%08X n=%d header=%08X %08X", ctx.r4.u32, ntohl(ip), rc, load32(ctx.r5.u32), load32(ctx.r5.u32+4));
     }
@@ -513,6 +521,7 @@ TZ_IMPORT(NetDll_recvfrom) {
     if (rc >= 0) {
         if (rc >= 8) TZ_TRACE("netpack", "[netpack] recv h=%X ip=%08X port=%u n=%d header=%08X %08X", ctx.r4.u32, ntohl(addr.sin_addr.s_addr), ntohs(addr.sin_port), rc, load32(ctx.r5.u32), load32(ctx.r5.u32+4));
         if (ntohs(addr.sin_port) == 11004) TZ_TRACE("net", "[net] discovery recv ip=%08X bytes=%d", ntohl(addr.sin_addr.s_addr), rc);
+        if (rc >= 8 && ntohs(addr.sin_port) == 11000) g_playTrafficMs.store(steadyMs());
         writeAddress(ctx.r8.u32, ctx.r9.u32, addr); std::lock_guard lock(s->mutex);
         if (addr.sin_addr.s_addr != bindAddress() &&
             (s->peers.size() < 64 || s->peers.count(addr.sin_addr.s_addr)))
