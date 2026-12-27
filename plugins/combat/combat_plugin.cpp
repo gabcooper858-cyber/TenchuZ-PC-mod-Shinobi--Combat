@@ -151,6 +151,7 @@ struct Config {
     bool netSafe = true;             // in a network game the mod stops forcing states and positions (the network owns them): the game's own hook through the buttons, no aim walk
     bool aimWalk = true;             // in the aim view the left stick walks slowly (the game keeps the character still there)
     float aimWalkSpeed = 110.0f;     // units per second at full stick
+    bool aiStudy = true;             // v66: [ai] log of the enemies (classes, state changes, the fields that change with them); no effect on play
     bool aimShoulder = false;        // first-person aim (hold Y with no door / R3) shows an over-the-shoulder zoom instead; the aim stays
     float aimDistance = 150.0f;      // the zoom camera sits this far behind the head ...
     float aimOffset = 45.0f;         // ... this far to the side (sign of camera_shoulder_offset) ...
@@ -274,6 +275,9 @@ disable_r3 = false
 ; LB still uses the item; not while aiming in first person), r3, none (the game's own R3 + LB),
 ; back, ls, dpad_up, dpad_down, dpad_left, dpad_right (that button's own job is lost).
 hook_button = lb2
+; Study of the enemy AI (v66): the [ai] lines of the log list the enemy classes and every change of an enemy's state with the fields that changed with it.
+; Only reads memory (500 lines at most); false turns it off.
+ai_study = true
 ; The first-person aim view is replaced by an over-the-shoulder zoom (the camera glides back and to the side of the head, the aim direction
 ; is the same). The door peek keeps its own camera. aim_shoulder_distance / _offset / _height tune it; the side follows camera_shoulder_offset.
 ; v65: off by default. The game aims thrown items (shurikens...) from this displaced camera (it stayed 155 units from the head during the throw in
@@ -461,6 +465,7 @@ void load() {
         else if (key == "net_safe") c.netSafe = parseBool(value, c.netSafe);
         else if (key == "aim_walk") c.aimWalk = parseBool(value, c.aimWalk);
         else if (key == "aim_walk_speed") c.aimWalkSpeed = std::clamp(parseFloat(value, c.aimWalkSpeed), 0.0f, 400.0f);
+        else if (key == "ai_study") c.aiStudy = parseBool(value, c.aiStudy);
         else if (key == "aim_shoulder") c.aimShoulder = parseBool(value, c.aimShoulder);
         else if (key == "aim_shoulder_distance") c.aimDistance = std::clamp(parseFloat(value, c.aimDistance), 0.0f, 400.0f);
         else if (key == "aim_shoulder_offset") c.aimOffset = std::clamp(parseFloat(value, c.aimOffset), 0.0f, 150.0f);
@@ -973,10 +978,76 @@ void playersStudy() {
     logf("[players] global %08X, %d player actor(s) of %u:%s | pad: buttons %04X left (%d, %d)", g, players, count, list.c_str(), g_rawButtons, g_padLeftX.load(), g_padLeftY.load());
 }
 
+// Enemy AI study (v66): reads only. Every enemy within 2500 units is followed; a change of its state (+0x1220) is logged with its class (vtable),
+// type word (+0xA0), the distance to the player and the words of 0x1000..0x13FF that changed since the last quiet snapshot (at most 10, the step counter
+// +0x1224 left out): the alert level, the target and the timers of the AI should show up among them. A summary of the nearest ones every 3 s.
+void aiStudy() {
+    static int lines = 0;
+    if (lines >= 500) return;
+    const uint32_t pl = player();
+    if (!pl) return;
+    struct Snap { uint32_t state = 0xFFFFFFFF; int64_t at = 0, since = 0; uint32_t words[256] = {}; };
+    static std::map<uint32_t, Snap> snaps;
+    static std::map<uint32_t, int> classes;
+    const int64_t t = nowMs();
+    const uint32_t count = std::min<uint32_t>(load32(0x82B58E6C), 64);
+    const float px = loadFloat(pl + 0x70), pz = loadFloat(pl + 0x78);
+    if (count == 0) { snaps.clear(); return; }
+    static int64_t lastSummary = 0;
+    const bool summary = t - lastSummary >= 3000;
+    std::string list;
+    int listed = 0;
+    for (uint32_t i = 0; i < count && lines < 500; ++i) {
+        const uint32_t e = load32(0x82B57930 + 4 * i);
+        if (!e || e == pl || playerType(e)) continue;
+        const float dx = loadFloat(e + 0x70) - px, dz = loadFloat(e + 0x78) - pz;
+        const float d = std::sqrt(dx * dx + dz * dz);
+        const uint32_t vt = load32(e), type = load32(e + 0xA0), st = load32(e + 0x1220);
+        if (!classes.count(vt)) { classes[vt] = 0; ++lines; logf("[ai] enemy class vtable %08X: type word %08X, first seen as %08X in state %u, life %.0f/%.0f", vt, type, e, st, loadFloat(e + 0x118C), loadFloat(e + 0x1188)); }
+        if (d > 2500.0f) continue;
+        Snap& s = snaps[e];
+        uint32_t now[256];
+        for (int w = 0; w < 256; ++w) now[w] = load32(e + 0x1000 + 4 * w);
+        if (s.state != 0xFFFFFFFF && st != s.state) {
+            std::string ch;
+            int n = 0;
+            for (int w = 0; w < 256 && n < 10; ++w) {
+                const uint32_t off = 0x1000 + 4 * w;
+                if (off == 0x1220 || off == 0x1224 || now[w] == s.words[w]) continue;
+                char b[48];
+                std::snprintf(b, sizeof b, " +%X %X>%X", off, s.words[w], now[w]);
+                ch += b;
+                ++n;
+            }
+            ++lines;
+            logf("[ai] %08X vt %08X state %u -> %u after %lld ms, dist %.0f, life %.0f, player state %u |%s", e, vt, s.state, st, (long long)(t - s.since), d, loadFloat(e + 0x118C), load32(pl + 0x1220), ch.c_str());
+            s.since = t;
+            std::memcpy(s.words, now, sizeof now);
+            s.at = t;
+        } else if (s.state == 0xFFFFFFFF || t - s.at >= 250) {
+            std::memcpy(s.words, now, sizeof now);
+            s.at = t;
+            if (s.state == 0xFFFFFFFF) s.since = t;
+        }
+        s.state = st;
+        if (summary && listed < 6) {
+            char b[96];
+            std::snprintf(b, sizeof b, " [%08X vt %08X st %u d %.0f life %.0f]", e, vt, st, d, loadFloat(e + 0x118C));
+            list += b;
+            ++listed;
+        }
+    }
+    if (summary) {
+        lastSummary = t;
+        if (listed) { ++lines; logf("[ai] nearby:%s | player state %u", list.c_str(), load32(pl + 0x1220)); }
+    }
+}
+
 void applyFrame() {
     const Config& c = config();
     if (!c.enabled) return;
     playersStudy();
+    if (c.aiStudy) aiStudy();
     const int64_t now = nowMs();
     const double dt = g_lastFrameMs ? std::min<double>(0.1, (now - g_lastFrameMs) / 1000.0) : 0.0;
     g_lastFrameMs = now;
@@ -2031,6 +2102,9 @@ void hookMacro(TzPad* pad, const Config& c) {
     const uint16_t bit = hookButtonBit(c.hookButton);
     if (!bit) { g_hookPhase = 0; return; }
     const int64_t now = nowMs();
+    // Network game (v67): the game's own aim and throw do the hook, so the macro waits for the game's aim flag (+0x112C = 1, set within ~100 ms of R3 in
+    // the logs) instead of a fixed delay, holds LB until the throw starts, and the air tweaks below are on (the game refuses the aim in the air).
+    const bool net = netSafeNow();
     bool down;
     if (c.hookButton == "lb2") {
         // Double tap on LB. The first press is withheld from the game (the hook item would fire by itself with the
@@ -2087,7 +2161,7 @@ void hookMacro(TzPad* pad, const Config& c) {
         t0 = tPhase = now;
     }
     prev = down;
-    if (phase >= 1 && phase <= 3 && c.hookInAir) {
+    if (phase >= 1 && phase <= 3 && (c.hookInAir || net)) {
         // In the air the game does not register the state as one that can aim. The state that may aim is kept in
         // player+0x12C4 (the game fills it from its action states); it is set here to the current state.
         const uint32_t pl = player();
@@ -2109,18 +2183,27 @@ void hookMacro(TzPad* pad, const Config& c) {
     switch (phase) {
     case 1:  // aim view: R3 for 90 ms, then wait for a valid point
         if (now - t0 < 90) pad->buttons |= 0x0080;
-        else if (now - t0 >= 200 && hookPointValid()) {
+        else if (now - t0 >= 200 && hookPointValid() && (!net || (player() && load32(player() + 0x112c) == 1))) {
             const uint32_t pl = player();
             logf("[hook] fire at point (%.0f, %.0f, %.0f) w %.1f, player (%.0f, %.0f, %.0f) state %u", loadFloat(pl + 4416),
                  loadFloat(pl + 4420), loadFloat(pl + 4424), loadFloat(pl + 4428), loadFloat(pl + 0x70), loadFloat(pl + 0x74),
                  loadFloat(pl + 0x78), load32(pl + 0x1220));
             phase = 2; tPhase = now;
         }
-        else if (now - t0 > 900) { phase = 4; tPhase = now; }
+        else if (now - t0 > (net ? 1500 : 900)) {
+            if (net && player() && load32(player() + 0x112c) != 1) { logf("[hook] net: the game's aim never started (aim flag %u, state %u)", load32(player() + 0x112c), load32(player() + 0x1220)); phase = 0; }
+            else { phase = 4; tPhase = now; }
+        }
         break;
     case 2:  // fire: LB for 110 ms
         pad->buttons |= 0x0100;
-        if (now - tPhase >= 110) { phase = 3; tPhase = now; }
+        {
+            const uint32_t st2 = playerState();
+            if (now - tPhase >= (net ? 900 : 110) || (net && (st2 == 34 || st2 == 35))) {
+                if (net && st2 != 34 && st2 != 35) logf("[hook] net: LB held %lld ms and the throw did not start (state %u)", (long long)(now - tPhase), st2);
+                phase = 3; tPhase = now;
+            }
+        }
         break;
     case 3: {  // the throw starts (state 34/35) or 600 ms pass, then leave the aim view
         const uint32_t state = playerState();
