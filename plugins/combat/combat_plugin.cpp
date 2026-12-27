@@ -151,7 +151,7 @@ struct Config {
     bool netSafe = true;             // in a network game the mod stops forcing states and positions (the network owns them): the game's own hook through the buttons, no aim walk
     bool aimWalk = true;             // in the aim view the left stick walks slowly (the game keeps the character still there)
     float aimWalkSpeed = 110.0f;     // units per second at full stick
-    bool aimShoulder = true;         // first-person aim (hold Y with no door / R3) shows an over-the-shoulder zoom instead; the aim stays
+    bool aimShoulder = false;        // first-person aim (hold Y with no door / R3) shows an over-the-shoulder zoom instead; the aim stays
     float aimDistance = 150.0f;      // the zoom camera sits this far behind the head ...
     float aimOffset = 45.0f;         // ... this far to the side (sign of camera_shoulder_offset) ...
     float aimHeight = 12.0f;         // ... and this much higher
@@ -276,7 +276,9 @@ disable_r3 = false
 hook_button = lb2
 ; The first-person aim view is replaced by an over-the-shoulder zoom (the camera glides back and to the side of the head, the aim direction
 ; is the same). The door peek keeps its own camera. aim_shoulder_distance / _offset / _height tune it; the side follows camera_shoulder_offset.
-aim_shoulder = true
+; v65: off by default. The game aims thrown items (shurikens...) from this displaced camera (it stayed 155 units from the head during the throw in
+; the logs), so in corners and next to walls the throw went to another direction. true = the old zoom, with that risk.
+aim_shoulder = false
 ; While aiming the left stick walks slowly (aim_walk_speed units/s at full stick) and is not sent to the game; the right stick is untouched.
 ; In a network game the mod stops forcing states and positions (the network owns the characters): the hook goes through the game's own
 ; buttons (aim view, then fire) instead of the mod's own throw and pull, and there is no aim walk. false = the mod behaves as offline.
