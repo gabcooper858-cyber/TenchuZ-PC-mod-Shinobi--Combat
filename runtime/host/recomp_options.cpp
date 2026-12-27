@@ -10,7 +10,6 @@
 
 #include "gpu/d3d11/texture_replace.h"
 #include "host/language.h"
-#include "host/launcher_link.h"
 #include "host/touch_pad.h"
 #include "host/update_check.h"
 #include "kernel/cheats.h"
@@ -288,15 +287,6 @@ std::vector<Category> build() {
         prompts.set = [](Settings& st, int index) { st.buttonPrompts = index; };
         input.items.push_back(prompts);
     }
-    // [input] left/right_stick_deadzone and _sensitivity (host/stick_shape.h, issue #30).
-    input.items.push_back(list<int>("Left Stick Dead Zone", "Tilt that still counts as centered.\n0%: the game's own only.",
-                                    &Settings::leftStickDeadzone, range(0, 50, 5), percent));
-    input.items.push_back(list<int>("Left Stick Sensitivity", "Above 100%: full speed with less tilt.",
-                                    &Settings::leftStickSensitivity, range(50, 200, 10), percent));
-    input.items.push_back(list<int>("Right Stick Dead Zone", "Tilt that still counts as centered.\n0%: the game's own only.",
-                                    &Settings::rightStickDeadzone, range(0, 50, 5), percent));
-    input.items.push_back(list<int>("Right Stick Sensitivity", "How fast the stick turns the camera.\nAbove 100%: faster.",
-                                    &Settings::rightStickSensitivity, range(50, 200, 10), percent));
 #ifdef __ANDROID__
     {
         // [input] touch_controls / touch_opacity, shared with the Android launcher's Controls page.
@@ -363,7 +353,7 @@ std::vector<Category> build() {
     }
     out.push_back(missions);
 
-    Category cheatList{"Cheats", "Trainer cheats. They stay on until you\nturn them off.", {}};
+    Category cheatList{"Cheats", "Trainer cheats. They are all off again\nat the next start.", {}};
     for (int pass = 0; pass < 2; ++pass)
         for (int i = 0; i < cheats::count(); ++i) {
             const cheats::Info& cheat = cheats::info(i);
@@ -374,14 +364,14 @@ std::vector<Category> build() {
             item.resettable = false;
             if (cheat.action) {
                 item.kind = Kind::Action;
-                item.action = [i] { cheats::choose(i, true); };
+                item.action = [i] { cheats::set(i, true); };
                 item.results = {"Done."};
                 item.result = [] { return std::string("Done."); };
             } else {
                 item.kind = Kind::Toggle;
                 item.choices = {"On", "Off"};
                 item.current = [i](const Settings&) { return cheats::enabled(i) ? 0 : 1; };
-                item.set = [i](Settings&, int index) { cheats::choose(i, index == 0); };
+                item.set = [i](Settings&, int index) { cheats::set(i, index == 0); };
             }
             cheatList.items.push_back(item);
         }
@@ -432,7 +422,7 @@ std::vector<Category> build() {
     }
     out.push_back(extras);
 
-    Category game{"Game", std::string("Language, updates and launcher.\nVersion ") + update::version() + ".", {}};
+    Category game{"Game", std::string("Language and updates.\nVersion ") + update::version() + ".", {}};
     {
         Item language;
         language.label = "Language";
@@ -448,21 +438,6 @@ std::vector<Category> build() {
         game.items.push_back(language);
     }
     game.items.push_back(toggle("Check for Updates", "Look for a newer release when the game starts.", &Settings::updateCheck));
-    if (launcher_link::available()) {
-        Item launcher;
-        launcher.label = "Open Launcher";
-        launcher.help = "Closes the game and opens Recomp Hub.\nProgress since your last save is lost.";
-        launcher.kind = Kind::Action;
-        launcher.confirm = true;
-        launcher.resettable = false;
-        launcher.action = [] {
-            saveSettings();
-            if (launcher_link::open()) ExitProcess(0);
-        };
-        launcher.results = {"The launcher could not be opened."};
-        launcher.result = [] { return std::string("The launcher could not be opened."); };
-        game.items.push_back(launcher);
-    }
     out.push_back(game);
     return out;
 }

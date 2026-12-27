@@ -68,12 +68,6 @@ struct Settings {
     bool invertMouseY = false;
     int rumble = 100;             // controller vibration strength, percent (0 = off)
     int buttonPrompts = 0;        // 0 auto (the device in use: keyboard or pad), 1 Xbox, 2 PlayStation, 3 Nintendo, 4 keyboard
-    // Each stick's dead zone (percent, 0-50, 0 = the game's own only) and sensitivity (percent,
-    // 50-200, 100 = the original), host/stick_shape.h (issue #30).
-    int leftStickDeadzone = 0;
-    int rightStickDeadzone = 0;
-    int leftStickSensitivity = 100;
-    int rightStickSensitivity = 100;
     // Android's on-screen touch controls (android/.../TouchControls.java, host/touch_pad.h).
     int touchControls = 0;        // 0 auto (hidden once a controller is used), 1 on, 2 off
     int touchOpacity = 55;        // percent, 20-100
@@ -88,8 +82,6 @@ struct Settings {
     bool dumpTextures = false;    // [mods] write every new game texture to mods/dump/textures
     bool fileMods = true;         // [mods] game files replaced from mods/files/<mod>/ (next start)
     std::string playAs;           // [extras] play_as: a CHAR.bin character for the player model (kernel/play_as.h)
-    // Trainer cheats to start with ([cheats]): the id of kernel/cheats.h -> on.
-    std::map<std::string, bool> cheats;
     // Keyboard bindings: controller control -> key names ("w", "space", "mouse1", ...).
     std::map<std::string, std::string> keys;
     // Controller remapping: game control -> the physical button driving it (Xbox names).
