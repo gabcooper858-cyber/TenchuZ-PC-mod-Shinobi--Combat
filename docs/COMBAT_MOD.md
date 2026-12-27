@@ -493,3 +493,13 @@ on ceilings, in the sky, in the middle of a wall) but cut real hooks too.
 - Arquivos: `runtime/host/input.{h,cpp}` (`noteInputDevice`, `lastInputDevice`, `promptKeyLabel`), `runtime/host/gamepad.cpp`, `runtime/gpu/d3d11/button_prompts.{h,cpp}`,
   `runtime/host/settings.{h,cpp}`, `overlay.cpp`, `recomp_options.cpp`. Mudança de runtime: apagar `%APPDATA%\TenchuZRecomp\tenchu_game.dll`. Não testado no jogo.
 - v62: o pacote v61 levava `settings.h/.cpp`, `overlay.cpp`, `recomp_options.cpp` e `gamepad.cpp` de uma versão antiga e apagava campos novos (`lightSources`, `consoleGamma`, `cheats`, dead zones...), o que quebrou o build (`no member named 'lightSources'`). Refeito em cima das versões atuais do repositório original; só as linhas do botão/teclado mudam.
+
+## v63 (correção do build e segurança de build)
+
+- O build do v62 falhou com `'host/launcher_link.h' file not found`: o `overlay.cpp` e o `recomp_options.cpp` do v62 vieram de uma base **mais nova** que a deste repositório e incluem
+  `host/launcher_link.h` e `host/menu_look.h`, que o repositório não tem. Agora os dois vão no pacote como cabeçalhos mínimos (só `inline`, sem `.cpp`, sem mudar o CMake): sem botão "Open
+  Launcher" e o menu continua com a fonte do sistema, sem o logo do disco e com a paleta que este fork sempre teve. Se um dia vier um merge do projeto de origem, apague os dois e use os reais.
+- `ImGuiCol_NavCursor` só existe a partir do ImGui 1.91.4: com versão anterior o código usa `ImGuiCol_NavHighlight` (o mesmo anel).
+- `tools/preflight.py` (primeiro passo do job Windows): lista de uma vez includes de projeto sem arquivo, fontes do CMake que não existem, fontes de `runtime/` que o CMake não compila (aviso),
+  membros da API do plugin que não existem (`g_api->x`, `api.x =`), chamadas `plugins::x()` que o `plugins.h` não declara, e `CHANGELOG.md` ausente ou sem itens. `tools/check_patch.py`: a checagem
+  de um pacote antes de ser entregue. `docs/RELEASE_CHECKLIST.md`: as regras. `CHANGELOG.md` + `tools/release_notes.py`: notas de cada release (changelog + commits) e `repo-files.txt` anexado.

@@ -172,7 +172,11 @@ void applyStyle() {
     c[ImGuiCol_ScrollbarGrab] = rgb(kFocusSurface);
     c[ImGuiCol_ScrollbarGrabHovered] = rgb(kMuted);
     c[ImGuiCol_ScrollbarGrabActive] = rgb(kMuted);
-    c[ImGuiCol_NavCursor] = rgb(0xFFFFFF);  // the launcher's white focus ring
+#if defined(IMGUI_VERSION_NUM) && IMGUI_VERSION_NUM >= 19140
+    c[ImGuiCol_NavCursor] = rgb(0xFFFFFF);  // the launcher's white focus ring (ImGui 1.91.4 and later)
+#else
+    c[ImGuiCol_NavHighlight] = rgb(0xFFFFFF);  // the same ring under its older name
+#endif
     c[ImGuiCol_TableRowBg] = ImVec4(0, 0, 0, 0);
     c[ImGuiCol_TableRowBgAlt] = ImVec4(1, 1, 1, 0.03f);
     c[ImGuiCol_TableHeaderBg] = rgb(kSurface2);
