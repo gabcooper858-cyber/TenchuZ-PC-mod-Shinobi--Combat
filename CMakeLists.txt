@@ -97,6 +97,9 @@ add_library(TenchuRuntime OBJECT
     runtime/host/touch_pad.cpp
     runtime/host/overlay.cpp
     runtime/host/native_text.cpp
+    runtime/host/launcher_art.cpp
+    runtime/host/launcher_link.cpp
+    runtime/host/menu_look.cpp
     runtime/host/recomp_options.cpp
     runtime/host/update_check.cpp
     runtime/kernel/kernel_data.cpp
@@ -119,6 +122,8 @@ add_library(TenchuRuntime OBJECT
     runtime/third_party/monocypher/monocypher.c
     runtime/kernel/diagnostics.cpp
     runtime/kernel/native_overrides.cpp
+    runtime/kernel/blood.cpp
+    runtime/kernel/blood_splatter.cpp
     runtime/kernel/cheats.cpp
     runtime/kernel/plugins.cpp
     runtime/kernel/native_options.cpp
@@ -130,8 +135,11 @@ add_library(TenchuRuntime OBJECT
     runtime/gpu/gpu_progress.cpp
     runtime/gpu/d3d11/renderer.cpp
     runtime/gpu/d3d11/xenos_backend.cpp
+    runtime/gpu/d3d11/shader_cache.cpp
+    runtime/gpu/effect_shaders.cpp
     runtime/gpu/d3d11/texture_cache.cpp
     runtime/gpu/d3d11/texture_replace.cpp
+    runtime/gpu/d3d11/blood_decals.cpp
     runtime/gpu/d3d11/post_effects.cpp
     runtime/gpu/d3d11/lava_floor_log.cpp
     runtime/gpu/d3d11/perf_log.cpp

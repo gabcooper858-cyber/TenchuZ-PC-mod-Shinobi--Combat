@@ -1,6 +1,8 @@
 #include "xenos_backend.h"
 #include "gpu/registers.h"
+#include "gpu/d3d11/shader_cache.h"
 #include "gpu/d3d11/texture_cache.h"
+#include "gpu/d3d11/blood_decals.h"
 #include "gpu/d3d11/post_effects.h"
 #include "gpu/d3d11/lava_floor_log.h"
 #include "gpu/d3d11/perf_log.h"
@@ -237,7 +239,7 @@ D3D11_COMPARISON_FUNC comparison(uint32_t function) {
 // The scene composite (DOF blur and bloom over the resolved scene, a full-screen rectangle
 // into the 1280-pitch target): the last 3D draw of a gameplay frame; the HUD follows it
 // in the same target, then the target is resolved to the front buffer.
-constexpr uint64_t kSceneCompositeShader = 0x7582CB38B8D839B4ull;
+constexpr uint64_t kSceneCompositeShader = shader_cache::kSceneComposite;
 // The bloom chain's first step: 16 taps of the 1280x720 scene (fetch constant 1) into 320x180.
 constexpr uint64_t kBloomShrinkShader = 0x723D9B291D342106ull;
 
@@ -594,20 +596,6 @@ struct XenosBackend::Impl {
     ID3D11PixelShader* depthCopyShaders[2] = {};  // single-sample, multisampled source
     ID3D11Buffer* copyConstants = nullptr;
 
-    static std::filesystem::path shaderCacheDirectory() {
-        static const std::filesystem::path directory = [] {
-            // Under cache/, which RecompLauncher's save backups leave out (the game's cache: device
-            // is the same folder). Earlier releases kept it in shadercache/: only a cache, so
-            // it is removed rather than moved.
-            auto path = userDirectory() / "cache" / "shaders";
-            std::error_code error;
-            std::filesystem::remove_all(userDirectory() / "shadercache", error);
-            std::filesystem::create_directories(path, error);
-            return path;
-        }();
-        return directory;
-    }
-
     CompiledShader* shader(uint64_t hash, xenos::ShaderType type) {
         auto& slot = shaderCache[hash];
         if (!slot) {
@@ -643,51 +631,19 @@ struct XenosBackend::Impl {
         return &entry;
     }
 
-    // Translates and compiles one shader into entry (any thread: the D3D11 device
-    // is thread-safe for resource creation).
-    // Compiles HLSL, or loads its bytecode from the disk cache. Compiled bytecode is keyed by
-    // the source, profile and flags, so a translator change never reuses stale code.
-    ID3DBlob* compileCached(const std::string& hlsl, const char* profile, UINT flags, uint64_t hash, bool pixel,
-                            ID3DBlob** errorsOut) {
-        ID3DBlob* code = nullptr;
-        ID3DBlob*& errors = *errorsOut;
-        uint64_t sourceHash = 1469598103934665603ull;
-        for (const char c : hlsl) sourceHash = (sourceHash ^ uint8_t(c)) * 1099511628211ull;
-        sourceHash = (sourceHash ^ flags) * 1099511628211ull;
-        char cacheName[64];
-        snprintf(cacheName, sizeof(cacheName), "%s_%016llX.dxbc", profile, (unsigned long long)sourceHash);
-        const auto cachePath = shaderCacheDirectory() / cacheName;
-        if (std::FILE* file = _wfopen(cachePath.c_str(), L"rb")) {
-            std::fseek(file, 0, SEEK_END);
-            const long size = std::ftell(file);
-            std::fseek(file, 0, SEEK_SET);
-            if (size > 0 && SUCCEEDED(D3DCreateBlob(size_t(size), &code)) &&
-                std::fread(code->GetBufferPointer(), 1, size_t(size), file) != size_t(size))
-                release(code);
-            std::fclose(file);
-        }
-        TZ_TRACE("compile", "[d3d11] %s %s shader %016llX (%zu cached)", code ? "loading" : "compiling",
-                 pixel ? "pixel" : "vertex", (unsigned long long)hash, size_t(0));
-        const auto compileStart = std::chrono::steady_clock::now();
-        struct CompileTimer {
-            std::chrono::steady_clock::time_point start;
-            uint64_t hash;
-            ~CompileTimer() {
-                TZ_TRACE("compile", "[d3d11] shader %016llX ready in %.0f ms", (unsigned long long)hash,
-                         std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count());
-            }
-        } compileTimer{compileStart, hash};
-        if (!code &&
-            SUCCEEDED(D3DCompile(hlsl.data(), hlsl.size(), nullptr, nullptr, nullptr, "main",
-                                 profile, flags, 0, &code, &errors))) {
-            if (std::FILE* file = _wfopen(cachePath.c_str(), L"wb")) {
-                std::fwrite(code->GetBufferPointer(), 1, code->GetBufferSize(), file);
-                std::fclose(file);
-            }
-        }
+    // Compiles HLSL, or loads its bytecode from the disk cache (shader_cache.h).
+    ID3DBlob* compileCached(const std::string& hlsl, const char* profile, uint64_t hash, ID3DBlob** errors) {
+        const auto start = std::chrono::steady_clock::now();
+        bool loaded = false;
+        ID3DBlob* code = shader_cache::compile(hlsl, profile, errors, &loaded);
+        TZ_TRACE("compile", "[d3d11] %s %s shader %016llX in %.0f ms", loaded ? "loaded" : "compiled", profile,
+                 (unsigned long long)hash,
+                 std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count());
         return code;
     }
 
+    // Translates and compiles one shader into entry (any thread: the D3D11 device
+    // is thread-safe for resource creation).
     void build(uint64_t hash, xenos::ShaderType type, const std::vector<uint32_t>& words, CompiledShader& entry) {
         auto translated = xenos::translate(xenos::decode(type, words));
         entry.info = translated.info;
@@ -725,20 +681,7 @@ struct XenosBackend::Impl {
         ID3DBlob* errors = nullptr;
         const bool pixel = type == xenos::ShaderType::Pixel;
         const char* profile = pixel ? "ps_5_0" : "vs_5_0";
-        // TENCHU_SHADER_OPT: optimization level 0-3 (default 1), or -1 to skip optimization.
-        static const int optimization = [] {
-            char value[8]{};
-            return GetEnvironmentVariableA("TENCHU_SHADER_OPT", value, sizeof(value)) ? atoi(value) : 1;
-        }();
-        // IEEE strictness: translated guest code relies on exact 0 * inf and infinity rules, so
-        // the driver must not refactor it with fast math (as Xenia's and Darkness's shaders).
-        const UINT flags = D3DCOMPILE_IEEE_STRICTNESS |
-                           (optimization < 0 ? D3DCOMPILE_SKIP_OPTIMIZATION
-                            : optimization == 0 ? D3DCOMPILE_OPTIMIZATION_LEVEL0
-                            : optimization == 1 ? D3DCOMPILE_OPTIMIZATION_LEVEL1
-                            : optimization == 2 ? D3DCOMPILE_OPTIMIZATION_LEVEL2
-                                                : D3DCOMPILE_OPTIMIZATION_LEVEL3);
-        code = compileCached(translated.hlsl, profile, flags, hash, pixel, &errors);
+        code = compileCached(translated.hlsl, profile, hash, &errors);
         if (!code) {
             logf("[d3d11] shader %016llX failed to compile: %s", (unsigned long long)hash,
                  errors ? static_cast<const char*>(errors->GetBufferPointer()) : "");
@@ -763,16 +706,12 @@ struct XenosBackend::Impl {
         // saturate((depth - c4.x)^2 * c255.x * c5.x); this variant forces the factor to sharp.
         // Bloom and the rest of the composite are unchanged.
         if (pixel && hash == kSceneCompositeShader && entry.pixel) {
-            static const std::string kFactor =
-                "        float4 v = XMul((r[0]).xxxx, (c[5]).xxxx);\n        v = saturate(v);\n";
-            const size_t at = translated.hlsl.find(kFactor);
-            if (at == std::string::npos || translated.hlsl.find(kFactor, at + 1) != std::string::npos) {
+            const std::string sharp = shader_cache::withoutDepthOfField(translated.hlsl);
+            if (sharp.empty()) {
                 logf("[d3d11] scene composite: depth of field factor not found; depth_of_field = false has no effect");
             } else {
-                std::string sharp = translated.hlsl;
-                sharp.insert(at + kFactor.size(), "        v = 1.0;  // depth of field off\n");
                 ID3DBlob* sharpErrors = nullptr;
-                ID3DBlob* sharpCode = compileCached(sharp, profile, flags, hash, pixel, &sharpErrors);
+                ID3DBlob* sharpCode = compileCached(sharp, profile, hash, &sharpErrors);
                 if (sharpCode)
                     device->CreatePixelShader(sharpCode->GetBufferPointer(), sharpCode->GetBufferSize(), nullptr,
                                               &entry.pixelNoDepthOfField);
@@ -1237,6 +1176,7 @@ struct XenosBackend::Impl {
         }
         textures.initialize(device, context);
         postEffects.initialize(device, context);
+        bloodDecals.initialize(device, context);
     }
 
     // ---- Indices -------------------------------------------------------------------
@@ -1521,6 +1461,52 @@ struct XenosBackend::Impl {
         std::chrono::steady_clock::time_point start = stamp();
         ~ScopedTime() { addTime(total, start); }
     };
+    // The title's pools of blood and our splats (blood_decals.h), with the state of the draw already set.
+    BloodDecals bloodDecals;
+    template <class Bindings>
+    bool drawBlood(uint64_t vsHash, uint64_t psHash, const Bindings& bindings, uint32_t primitive, uint32_t count,
+                   uint32_t indexSource, const SharedConstants& shared, ID3D11RenderTargetView* const (&colorViews)[4],
+                   const RenderTarget* depthTarget, const D3D11_VIEWPORT& viewport, ID3D11ShaderResourceView* picture) {
+        // The effects' plain shaders; a square's vertices are position (4), color, uv (2) and one unused.
+        static const bool flat = traceEnabled("oldblood");  // as the title draws them (comparisons)
+        if (flat || vsHash != 0x26CD7EF7E3F9015Bull || psHash != 0xC148D5EC3D3F6D33ull || primitive != 13 || indexSource != 2 ||
+            !depthTarget || !depthTarget->depthView || !picture || bindings.empty() || !bloodDecals.ready(depthTarget->samples > 1))
+            return false;
+        const uint32_t base = reg::SHADER_CONSTANT_FETCH_00_0 + bindings[0] * 2;
+        const uint32_t address = (reg(base) & ~3u) + reg(reg::VGT_INDX_OFFSET) * 32, endian = reg(base + 1) & 3;
+        const uint8_t* data = memory->host(Memory::fromPhysical(address));
+        std::vector<BloodDecals::Quad> quads;
+        bool blood = false;
+        for (uint32_t q = 0; q < count / 4; ++q) {
+            BloodDecals::Quad quad{};
+            uint32_t raw[4][8];
+            std::memcpy(raw, data + q * sizeof(raw), sizeof(raw));
+            for (int v = 0; v < 4; ++v) {
+                for (int i = 0; i < 3; ++i) quad.corner[v][i] = asFloat(gpuSwap(raw[v][i], endian));
+                for (int i = 0; i < 2; ++i) quad.uv[v][i] = asFloat(gpuSwap(raw[v][5 + i], endian));
+            }
+            const uint32_t color = gpuSwap(raw[0][4], endian);
+            for (int i = 0; i < 4; ++i) quad.color[i] = float((color >> (i == 3 ? 24 : 16 - i * 8)) & 0xFF) / 255.0f;
+            if (quad.corner[0][0] == quad.corner[2][0] && quad.corner[0][2] == quad.corner[2][2]) continue;  // unused
+            blood |= BloodDecals::published(quad);
+            quads.push_back(quad);
+        }
+        if (!blood) return false;
+        float toClip[4][4];
+        for (int row = 0; row < 4; ++row)
+            for (int i = 0; i < 4; ++i) {
+                const float w = asFloat(reg(reg::SHADER_CONSTANT_000_X + 12 + i));
+                toClip[row][i] = row == 3 ? w
+                                          : asFloat(reg(reg::SHADER_CONSTANT_000_X + row * 4 + i)) * shared.positionScale[row] +
+                                                shared.positionOffset[row] * w;
+            }
+        context->OMSetRenderTargets(4, colorViews, nullptr);  // its depth is read
+        const bool drawn = bloodDecals.draw(quads, toClip, viewport.Width, viewport.Height, depthTarget->depthView,
+                                            depthTarget->samples > 1, picture, shared.textureScale[0], shared.textureSwizzle[0]);
+        forgetBoundState();
+        if (traceFrame()) logf("[draw]   blood: %zu squares %s", quads.size(), drawn ? "projected" : "NOT drawn");
+        return true;
+    }
     void draw(const DrawRequest& request, uint64_t vsHash, uint64_t psHash) {
         ScopedTime timed{hostTime[1]};
         gpu::perf::frameBegin(device, context);
@@ -1633,10 +1619,12 @@ struct XenosBackend::Impl {
         }
         const uint32_t depthControl = reg(reg::RB_DEPTHCONTROL);
         ID3D11DepthStencilView* depthView = nullptr;
+        const RenderTarget* depthTarget = nullptr;
         if (depthControl & 7) {
             const uint32_t info = reg(reg::RB_DEPTH_INFO);
             if (auto* target = renderTarget(info & 0xFFF, pitch, (info >> 16) & 1, samples, true)) {
                 depthView = target->depth;
+                depthTarget = target;
                 if (!firstTarget) firstTarget = target;
             }
         }
@@ -2032,6 +2020,9 @@ struct XenosBackend::Impl {
                 }
             }
         }
+        if (drawBlood(vsHash, psHash, vs->info.vertexFetchConstants, primitive, count, indexSource, shared, colorViews, depthTarget,
+                      viewport, pixelViews[0]))
+            return;
         ID3D11Query* statistics = nullptr;
         if (traceFrame()) {
             const D3D11_QUERY_DESC query{D3D11_QUERY_PIPELINE_STATISTICS, 0};

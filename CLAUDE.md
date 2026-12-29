@@ -273,7 +273,22 @@ textures to build/resolved; `TENCHU_PROF=start,seconds` with trace `prof`;
   (823DC650) without attribute bits 0x44, and the hit within 1100 of bone 24; it stores the
   hook point at player+4416/+5200 (player = *0x82B58A58). Lit reticle tint 0xFFFFFFFF, dim
   0xFFA0A0A0. States: 34 throw, 35 zip, 15 fall (hook points mid-wall end in a fall).
-- Cheats (runtime/kernel/cheats.cpp, F1 > Cheats; control-file "cheat <id> on|off"): characters
+- Launcher steps (app/boot.cpp, recomp-hub.toml; no window, "progress <0-1> <text>" lines):
+  --prepare, --launcher-art (host/launcher_art.cpp: title.xpr ttl + ttl_bg to PNG, the menu letters
+  of native_text.cpp traced to a TrueType font; <user>/launcher, "ready" last) and
+  --compile-shaders (gpu/d3d11/shader_cache.cpp, also the cache the renderer uses). Everything made
+  from the disc stays on the player's PC: never commit or package it.
+- Open Launcher (host/launcher_link.cpp; Esc menu and Recomp Settings > Game): writes the file
+  named by RECOMP_HUB_RETURN, which the waiting Recomp Hub looks for after the game, or starts
+  recomp-hub next to the game with --show-hub. Hidden when neither is there.
+- Shaders ahead of play (gpu/effect_shaders.cpp): the title's shaders are in 12 DATA/*.FXO files.
+  Pixel shaders are loaded as stored; D3D fills a vertex shader's fetch words from the vertex
+  declaration, which bindLayout() repeats for each layout in vertexLayouts(). Check after a change:
+  test_effect_shaders <DATA> <TENCHU_DUMP_SHADERS folders> (81 of 84 recorded shaders found; the
+  other 3 are small ones inside default.xex and compile in play). A new layout in play shows as
+  "compiled vs_5_0" with TENCHU_TRACE=compile after --compile-shaders.
+- Cheats (runtime/kernel/cheats.cpp, F1 > Cheats; control-file "cheat <id> on|off"; the toggles are
+  kept in [cheats] of TenchuZ.ini, ignored when multiplayer is on): characters
   keep life at +0x118C (max +0x1188, guard gauge +0x1190, poison +0x11CC.. +0x11D8, type +0xA0
   with bit 0x1000 = player); every hit goes through the damage routine sub_822D8C20 (r3 target,
   f1 damage, r5 attacker; items carry the owner id at +0xCC). AI list u32[64] 0x82B57930, count
@@ -1014,7 +1029,7 @@ textures to build/resolved; `TENCHU_PROF=start,seconds` with trace `prof`;
 - null_gpu.cpp writeDisplayRamp captures it (both registers are excluded from the bulk register runs);
   gpu/display_ramp.h hands it to the renderer, which uploads a 256x1 R16G16B16A16 texture when the generation
   changes and applies it last in the present blit (kBlitShader Display(): psScaled/psMasked/psGraded), so HDR,
-  grading and screenshots see it. [display] console_gamma = true (F1 > Display, Options > Recomp Settings >
+  grading and screenshots see it. [display] console_gamma, OFF by default since 2026-12-28 (user: black looked grey; v0.6.0 had it on, instance() turns it off once, marker console_gamma_revision = 1) (F1 > Display, Options > Recomp Settings >
   Display); false gives the old picture (mission 1 mean 39.2 -> 60.1 with it, darkest 1% 11 -> 34).
   TENCHU_TRACE=dclut logs every display register write.
 
@@ -1037,3 +1052,143 @@ textures to build/resolved; `TENCHU_PROF=start,seconds` with trace `prof`;
   must look as always; other values are the player's choice).
 - TENCHU_CLOCK_SHIFT=<hours> (developer switch, kernel guestSystemTime): the guest's clock shifted, e.g. -10 at 22:00
   shows the hideout by day. build/live/lights/run.py (local) shoots title/menu/hideout/mission 1 with ini overrides.
+
+## Stick dead zone and sensitivity (2026-12-21, issue #30)
+- [input] left_stick_deadzone / right_stick_deadzone (percent 0-50, default 0 = the game's own only) and
+  left_stick_sensitivity / right_stick_sensitivity (percent 50-200, default 100); F1 > Controls (sliders under Button
+  prompts) and Options > Recomp Settings > Controls. host/stick_shape.h shapeStick: radial dead zone with the rest
+  stretched to full range, then times sensitivity, capped on the unit circle; the defaults return every value
+  unchanged (tools/test_stick_shape.cpp, in test_regressions.ps1).
+- Applied in gamepadState after the touch merge (SDL pads and Android touch sticks), not to gamepadRawState (F1 menu)
+  and not to the control file or keyboard/mouse. Control-file runs therefore cannot test it in game: verified by the
+  unit test, the menu rows (values read from TenchuZ.ini) and builds only; no physical pad test.
+
+## Esc menu in Recomp Hub's look (2026-12-26)
+- The Esc/F1 menu (host/overlay.cpp drawMenu) is laid out like Recomp Hub's pages with Tenchu Z's theme from
+  recomp-hub.toml (primary #25394F, accent #D5B277, square corners, bar selection): the paused game under a navy
+  scrim, the disc's logo top left, a column with a gold Resume button, the sections (bar + fading fill on the
+  chosen one, drawn in a draw-list channel under the words) and Open Launcher / Quit, the page in a bordered card
+  with heading + muted line (kSectionHints), and a prompt bar with key caps and the version. Colors live in
+  host/menu_look.h (Recomp Hub's palette() output for that theme); kGold = accent, kCrimson = its danger red.
+- host/menu_look.cpp: the first opening starts a worker that reads <user>/launcher/logo.png (SDL_LoadPNG) and
+  menu.ttf, the files "TenchuZ --launcher-art" makes; when missing it makes them itself from the mounted disc
+  (launcher_art::write through mods::gameAccess, waiting up to a minute for the mount) and writes "ready". applyLook
+  (render thread) then rebuilds the ImGui font atlas from menu.ttf with the system font merged in for missing
+  characters and uploads the logo; without them the menu keeps Segoe UI / Noto and writes "Tenchu Z". Nothing of it
+  is in the repo or a package. Text size follows the launcher: 22 units per 800 lines of window.
+- recomp-hub.toml's Controls page has the four #30 stick sliders. build/restyle/run.py (local) shoots Esc pages in an
+  isolated data folder; hubshot.py shoots the trial launcher (its "waitN" is seconds).
+## The game's launcher (Recomp Hub) in the releases (2026-12-26)
+- The user's wish: players see "Tenchu Z Launcher", not a separate product. The Windows zip and the Linux tar.xz carry
+  Recomp Hub as launcher(.exe) (+ LICENSE-launcher.txt, THIRD_PARTY_NOTICES.txt, which its About page looks for);
+  Recomp Hub >= 0.2.0 names itself "<game> Launcher" = "Tenchu Z Launcher" by default (window title = game name,
+  header/footer/texts use that name, About credits Recomp Hub; [game] launcher_name would override it). Pinned: 0.3.0
+  (tools/fetch_recomp_hub.py; the GitHub release must be published, not a draft, for CI to download it). Never write "Recomp Hub" in player-facing text
+  (README install steps, in-game strings); the README credits it once under licenses.
+- TenchuZ(.exe) started with no arguments opens the launcher next to it and exits (launcher_link::openInsteadOfGame,
+  app/main.cpp run()); any argument, --no-launcher, or RECOMPLAUNCHER / RECOMP_HUB_RETURN / TENCHU_NO_LAUNCHER /
+  TENCHU_CONTROL / TENCHU_DISC / TENCHU_SYSTEM_LINK / TENCHU_HEADLESS / APPIMAGE plays directly. Restarts (update,
+  Restart Now) set TENCHU_NO_LAUNCHER (forgetWaitingLauncher). The launcher is started without --show-hub, so its
+  "Skip the launcher" choice starts the game at once. Open Launcher finds launcher(.exe), then recomp-hub(.exe).
+- tools/fetch_recomp_hub.py windows|linux downloads the pinned release (VERSION + SHA-256 per asset); CI hands it to
+  package.ps1 -RecompHub / package_linux.sh RECOMP_HUB_DIR and fails without it. The game's AppImage leaves it out
+  (make_appimage.sh). Since 0.3.0 the launcher's updates also replace launcher(.exe) and
+  recomp-hub.toml; players on v0.6.0 (0.2.0) get both only from the in-game updater or by unpacking a release by hand.
+- Controller buttons: recomp-hub.toml has a kind = "button" row per [controller] key (labels as controlLabel() in
+  overlay.cpp); the launcher shows them on their own page. 0.2.0 refuses such a manifest.
+
+## Knocked-out enemies stay down (2026-12-28)
+- [extras] enemies_stay_knocked_out, ON by default (the user asked for it; false = the original). Esc > Extras, Options >
+  Recomp Settings > Extras, the launcher's Game page. Off in multiplayer. cheats.cpp keepKnockedOut, run from the think
+  override sub_822F2988: no new override, so players need not prepare the game again.
+- Grab: sword away (B), X behind a guard = player action 121 (sub_823564F0) / victim action 122 (sub_823023F0); once step 2
+  holds, B knocks him out (motion 386 / 387), X and Y are other moves. Victim step 50 sets the wake timer +0x10D4 =
+  178200 ms and the contact timer +0x10E8 = 2970 ms; step 51 is lying unconscious. He gets up (motion 602, step 10) when
+  the wake timer ends, after 2.97 s of a character standing on him (contact id +0x30C), or when flag 0x2000 of
+  +0x143A is set by a guard who found the body and shook him (guard AI steps 4002 -> 4005). The setting refills the first
+  timer, and the second unless the one touching is a living enemy; the shake is untouched.
+- Checked in mission 1 (Windows): on = still down after 205 s and with the player standing on him for 8 s; a guard who saw
+  the body woke him; off = both timers wake him as before. Action 135 (sub_822FD600, 20 s, standing daze) and
+  naturally dozing guards (action 173) are not knock-outs and are left alone.
+- Options menu words: Atlas::place fills the gaps at row ends; before, the 2048x2048 atlas had run out and some help
+  lines were blank. "[options] no room for" in the log names any word that no longer fits.
+
+## Ceiling hanging without a time limit (2026-12-28)
+- [extras] ceiling_no_time_limit, ON by default (the user asked for it; false = the original). Esc > Extras, Options >
+  Recomp Settings > Extras, the launcher's Game page. Off in multiplayer. cheats.cpp applyFrame zeroes the timer each frame
+  while the player's action is 101: no new override.
+- Skill Ceiling 1-3 (level byte player+0x14F7; Wall is +0x14F8). Jump (A), then hold RB with the head at a ceiling: action 101
+  (sub_82355208, entered by sub_8234D8E0). player+0x150C counts 1/30 s ticks up while clinging and recovers off the ceiling
+  (sub_8234D830); table 0x82024210 = {warning rumble, limit} per level: 200/300, 600/900, 2400/2700 = 10, 30, 90 s. The cling
+  to a wall in sub_82363268 shares the timer and keeps its limit.
+- Checked in mission 1 at Ceiling 1 (Windows): on = still hanging after 32 s, moves, drops when RB is let go; off = falls
+  by itself. The test lifted the ninja with poke: that room's ceiling is above a normal jump.
+
+## Enhanced blood (2026-12-28)
+- [extras] enhanced_blood, ON by default (the user asked for it; false = the original). Esc > Extras, Options >
+  Recomp Settings > Extras, the launcher's Game page. kernel/blood.cpp runs between frames (null_gpu.cpp VdSwap); no new override.
+- Effects: DATA/EFFECT/PARTICLE.EFP = 48-byte header + 240 records of 304 bytes; names at 0x82A17DA8 (240 pointers, "Blood
+  S1"...). In memory: array 0x82BDF820, 240 types x 64 slots x 528 bytes. Slot: +0 type (0 = free), +16 position,
+  +116..+332 the type's parameters (count, least and most life +120/+124, sizes +204.., colors +256 and +272), tracks (value,
+  start, end, age, length) for color +332 and size +400, +500 set until the second half, +516 ticks left. Spawning
+  (sub_8238A2C8) copies slot 0's parameters, so changing slot 0 changes all new blood. Requests: byte per type at 0x82B72788,
+  position 0x82B72A10 + type * 16.
+- Types: 137/139 = a hit (sub_8237E860), 129/131/133/135 + pools 132/136 = a killing blow (sub_82380C68; it finds the floor
+  with sub_823DB290). 133-136 subtract light: less red taken = redder; overlapping layers otherwise turn black. A pool is 4
+  + 6 particles, and grows and fades in for 440 ticks, then out for 440 (14.7 s). Pool types tick twice a frame
+  because sub_82389690's case for them falls through into the next one (so on the console too).
+- Pools are held at their peak, tied to the nearest dead character (AI list), and cleared when it is gone or the stage ends.
+  Room for two new pools is kept free: farther pools are parked in host memory and come back when near.
+- Spray toned down after the user's test (way too much in combat): kLooks' count, life, size against the original's are 1.3, 1.6
+  (131/135: 1.4), 1.0 for a kill and 0.6, 1.0, 0.8 for a hit (137-140).
+- Checked in mission 1 (Windows, on against off): pool still there after 20 s and after nine more kills, 52 of 64 slots at most;
+  turning it off fades the pools and restores the values; Restart Mission starts clean. Not checked: other missions, Linux beyond a syntax check.
+
+## Blood splatter on walls and the ground (2026-12-28)
+- [extras] blood_splatter, ON by default (part of the blood overhaul the user asked for; false = the original, none). Beside
+  Enhanced blood in the three menus, independent of it. kernel/blood_splatter.cpp; TENCHU_TRACE=blood logs rays, splats, cost.
+- Finding walls (applySplatter, after applyPools): a new particle of type 132 (a kill, asked for twice per kill) or 137 (a
+  hit) sends rays away from the player with the title's ray test sub_823DC650(result, r4 0, r5 1, r6 mask 0, v1 from, v2 to):
+  result 144 bytes, +0 point, +96 normal, +36 = triangle index of the stage, or 0x10000000 / 0x20000000 / 0x40000000 /
+  0x80000000 for things that move (r5 = 0 leaves out the first kind). Splats go on fixed walls only, not on sliding doors
+  (they would hang in the air), and only where four more rays find wall behind the corners. callGuest takes vectors now.
+- Ground: the same rays, slanted down from the wound (105 above the pool for a kill) to a spot 120-340 away, past the pool,
+  most of them the way the blow went; a wall in between stops them. A kill's walls and ground are found in two frames
+  (up to about 5 ms each at worst).
+- Drawing (drawSplatter): splats are host data. sub_8239F358 copies the scene right after sub_8238A2C8 drew the effects; its first
+  sub_8241D770 call (existing override, lr 0x8239F3EC, r28 = 0) lends type 136's 64 slots to one wall direction at a time, draws
+  with sub_82389690(136) and restores them. sub_8241C630(device, 0) before (draw in every tile), (device, 3) after.
+- A flat effect faces the vector at 0x82BDE4E0 + type * 16 (one per type), turned by atan2(z, y) about x after -atan2(x, y) about
+  z. Corners are placed from slot +32, not +16. Types 141-144 are NOT spare: a separate pass (class table 0x82B662F0 = 2,
+  sub_8237C238) paints them onto the characters.
+- A kill's splats go with its body, a hit's stay until the stage ends; at most 768, the oldest go first. A kill asks for 15
+  ground rays, then 5 (110 and 70 at most in size), a hit for 4.
+- Projection (gpu/d3d11/blood_decals.*, 2026-12-28): splats and pools lay flat on the collision surface, which is not quite the
+  visible ground, so they floated, and hung over ledges. blood.cpp publishes their centers; xenos_backend drawBlood takes the
+  effect draws (vs 26CD7EF7E3F9015B, ps C148D5EC3D3F6D33) holding one and draws a box per square that reads the scene depth and
+  colors the surface seen there. Left out: what is too far off the plane (14-28 units; 9 above the ground, so
+  feet and bodies stay clean) or faces another way. No shader = the title's flat drawing. TENCHU_TRACE=oldblood = flat.
+- Flicker: the title skips a whole particle once its middle is out of the picture (sub_823E0E40, point against the view at
+  0x8340BE10: eye, rotation +12, slopes +28..+40, near +44, far +48), so large blood popped as the camera turned. WiderView moves
+  that eye 800 units back for our draws, and drawLeftOutPools draws the pool parts the title skipped.
+  TENCHU_TRACE=narrowview = the title's test. A trace name containing "flat" turns on another debug mode.
+- Checked in mission 1 (Windows): plaster, wood, a folding screen, a bamboo fence; doors stay clean; toggle; Restart Mission
+  clears; ground splats on tatami, stone and dirt;
+  setting a dead guard's life above 0 (stands in for his removal) takes his splats away; 191-193 fps with, 194-195 without. The hit effect was triggered by its request
+  flag, not by an open sword fight. Not checked: a body really being removed, other missions, slanted walls or ground, water, ultrawide, Linux beyond a syntax check.
+
+## Bloody footprints (2026-12-28)
+- [extras] bloody_footprints, ON by default (the user asked for the feature; false = the original, none). Under Blood splatter in
+  the three menus, works without it (pools). kernel/blood_splatter.cpp walk(): the player only.
+- Bones: virtual function 45 of a character (vtable +180): (r3 result matrix, r4 this, r5 bone), rows of 16 bytes, place at +48.
+  Ankles: 5 left, 2 right, 9 units above the sole; toes point along the matrix's -z. A planted foot does under 140 units a
+  second, a swinging one 400-1700. Right of a heading (x, z) is (z, -x).
+- A foot low over a pool (type 132 slots) or a ground splat gets bloody, leaves about 7 prints, each fainter, and dries in 25 s; a
+  print shows when the foot leaves the place, and fades between 12 and 20 s. The shape is a formula in blood_decals.cpp
+  (Sole), handed over by gpu/blood_place.h; with the flat fallback a print is a small splat.
+- Ray test: surfaces of kind 4 (result +112) are unseen and walked through (a sheet 15 units over mission 1's kitchen floor). r6
+  is the mask of kinds to skip; castRay passes 4 now. Before, splats landed on that sheet: floating, and not drawn at all
+  once they were projected.
+- Never include d3d11.h in kernel headers: rpcndr.h defines `small`.
+- Checked in mission 1 (Windows): walking at 30 fps, running at 120, tatami and stone, on/off, blood splatter off, both in-game
+  menus, same fps. Not checked: slopes, stairs, crouching, water (blood is not washed off), other missions, Linux beyond a syntax check.

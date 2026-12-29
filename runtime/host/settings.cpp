@@ -103,8 +103,10 @@ hdr_highlights = 100
 ; An internal resolution above the window size is always averaged down (no shimmer).
 upscale_filter = bicubic
 ; The brightness curve the game sets for the console's video output (dark areas a little
-; brighter, as on a TV with a console). false: the picture without it, as before v0.5.4.
-console_gamma = true
+; brighter, as on a TV with a console, but black turns grey on a PC display). Off by default.
+console_gamma = false
+; Internal: v0.6.0 had console_gamma on by default; it is turned off once, then your choice is kept.
+console_gamma_revision = 1
 
 [graphics]
 ; Ambient occlusion: soft shadows in corners, under eaves and around objects standing on
@@ -186,11 +188,62 @@ dump_textures = false
 file_mods = true
 
 [extras]
+; Enemies you knock out stay unconscious until another enemy wakes them. false = as in the
+; original, they also wake on their own after about three minutes, or when you stand on them.
+enemies_stay_knocked_out = true
+; Hang from ceilings (the Ceiling skill) for as long as you hold on. false = as in the original,
+; your ninja lets go after 10, 30 or 90 seconds (Ceiling 1, 2, 3).
+ceiling_no_time_limit = true
+; More and redder blood, longer sprays, and pools of blood that stay as long as the bodies.
+; false: the original's.
+enhanced_blood = true
+; Hits and kills leave splatters of blood on walls and on the ground. false: the original's (none).
+blood_splatter = true
+; Your ninja leaves bloody footprints for some steps after walking through blood. They fade within
+; 20 seconds. false: the original's (none).
+bloody_footprints = true
 ; Play as one of the game's own characters (Esc > Extras): EV00 = Rikimaru, EV02, EV01,
 ; TA00-TA12 (mission targets), EN00-EN16 (enemies), NC00-NC05 (villagers), except TA01, TA09
 ; and EN15 (not built on the player's skeleton). Empty = off.
 ; Applies the next time the player model loads (hideout, mission).
 play_as =
+
+[cheats]
+; Trainer cheats, as in Esc > Cheats. Multiplayer starts with all of them off.
+; no damage from attacks or poison
+health = false
+; any hit by you kills
+onehit = false
+; guards never see you
+invisible = false
+; enemies hear no noise
+silent = false
+; using an item does not use it up
+items = false
+; poison wears off at once
+poison = false
+; blocking never breaks your guard
+guard = false
+; jumps go twice as high
+jump = false
+; you run 75% faster
+run = false
+; falls are half as fast, for everyone
+gravity = false
+; the grappling hook pulls twice as fast
+zip = false
+; the grappling hook reaches twice as far
+grapple = false
+; no stagger after a high landing
+landing = false
+; buying costs nothing
+shopping = false
+; every mission ends with the top score
+rank = false
+; detections do not count against your score
+stealth = false
+; the ninja's outfit is hidden
+nude = false
 
 [input]
 mouse_sensitivity = 1.0
@@ -200,6 +253,12 @@ rumble = 100
 ; Buttons shown in the game's hints and tutorials: auto (the controller in use), xbox,
 ; playstation or nintendo.
 button_prompts = auto
+; Each stick's own dead zone (percent, 0-50; 0 = the game's own only) and sensitivity
+; (percent, 50-200; 100 = the original). Also for the touch sticks on Android.
+left_stick_deadzone = 0
+left_stick_sensitivity = 100
+right_stick_deadzone = 0
+right_stick_sensitivity = 100
 ; Android only: on-screen touch controls. auto = shown until a controller is used (back on the
 ; next touch), on, off. touch_opacity = how visible they are, in percent (20-100).
 touch_controls = auto
@@ -326,6 +385,7 @@ void apply(Settings& settings, const std::string& section, const std::string& ke
             else if (key == "hdr_highlights") settings.hdrHighlights = std::clamp(std::stoi(value), 0, 200);
             else if (key == "upscale_filter") settings.upscaleBicubic = value != "bilinear";
             else if (key == "console_gamma") settings.consoleGamma = parseBool(value);
+            else if (key == "console_gamma_revision") settings.consoleGammaRevision = std::stoi(value);
         } else if (section == "graphics") {
             if (key == "ambient_occlusion") settings.ambientOcclusion = parseBool(value);
             else if (key == "ao_strength") settings.aoStrength = std::clamp(std::stoi(value), 0, 200);
@@ -363,6 +423,12 @@ void apply(Settings& settings, const std::string& section, const std::string& ke
             else if (key == "rumble") settings.rumble = std::clamp(std::stoi(value), 0, 100);
             else if (key == "button_prompts")
                 settings.buttonPrompts = value == "xbox" ? 1 : value == "playstation" ? 2 : value == "nintendo" ? 3 : value == "keyboard" ? 4 : 0;
+            else if (key == "left_stick_deadzone") settings.leftStickDeadzone = std::clamp(std::stoi(value), 0, 50);
+            else if (key == "right_stick_deadzone") settings.rightStickDeadzone = std::clamp(std::stoi(value), 0, 50);
+            else if (key == "left_stick_sensitivity")
+                settings.leftStickSensitivity = std::clamp(std::stoi(value), 50, 200);
+            else if (key == "right_stick_sensitivity")
+                settings.rightStickSensitivity = std::clamp(std::stoi(value), 50, 200);
             else if (key == "touch_controls") settings.touchControls = value == "on" ? 1 : value == "off" ? 2 : 0;
             else if (key == "touch_opacity") settings.touchOpacity = std::clamp(std::stoi(value), 20, 100);
         } else if (section == "multiplayer") {
@@ -377,6 +443,13 @@ void apply(Settings& settings, const std::string& section, const std::string& ke
             else if (key == "file_mods") settings.fileMods = parseBool(value);
         } else if (section == "extras") {
             if (key == "play_as") settings.playAs = value;
+            else if (key == "enemies_stay_knocked_out") settings.enemiesStayKnockedOut = parseBool(value);
+            else if (key == "ceiling_no_time_limit") settings.ceilingNoTimeLimit = parseBool(value);
+            else if (key == "enhanced_blood") settings.enhancedBlood = parseBool(value);
+            else if (key == "blood_splatter") settings.bloodSplatter = parseBool(value);
+            else if (key == "bloody_footprints") settings.bloodyFootprints = parseBool(value);
+        } else if (section == "cheats") {
+            settings.cheats[key] = parseBool(value);
         } else if (section == "keyboard") {
             settings.keys[key] = value;
         } else if (section == "controller") {
@@ -420,12 +493,20 @@ Settings& instance() {
         const auto path = settingsPath();
         if (std::ifstream file{path}) {
             result.revision = 0;  // a file without settings_revision predates revision 1
+            result.consoleGammaRevision = 0;
             parse(result, file);
             // Revision 2 (v0.4.3): depth of field off by default, for the sharpest picture. Files
             // written by earlier versions all said true (the old default), so turn it off once.
             if (result.revision < 2) {
                 result.depthOfField = false;
                 result.revision = 2;
+                migrated = true;
+            }
+            // v0.6.0 had the console's brightness curve on by default: black looked grey on PC displays.
+            // Its own marker, because the launcher's graphics presets write settings_revision.
+            if (result.consoleGammaRevision < 1) {
+                result.consoleGamma = false;
+                result.consoleGammaRevision = 1;
                 migrated = true;
             }
         } else {
@@ -603,6 +684,7 @@ void saveSettings() {
         {"display", "hdr_highlights", std::to_string(s.hdrHighlights)},
         {"display", "upscale_filter", s.upscaleBicubic ? "bicubic" : "bilinear"},
         {"display", "console_gamma", text(s.consoleGamma)},
+        {"display", "console_gamma_revision", std::to_string(s.consoleGammaRevision)},
         {"graphics", "ambient_occlusion", text(s.ambientOcclusion)},
         {"graphics", "ao_strength", std::to_string(s.aoStrength)},
         {"graphics", "ao_radius", std::to_string(s.aoRadius)},
@@ -633,14 +715,24 @@ void saveSettings() {
         {"mods", "texture_packs", text(s.texturePacks)},
         {"mods", "dump_textures", text(s.dumpTextures)},
         {"mods", "file_mods", text(s.fileMods)},
+        {"extras", "enemies_stay_knocked_out", text(s.enemiesStayKnockedOut)},
+        {"extras", "ceiling_no_time_limit", text(s.ceilingNoTimeLimit)},
+        {"extras", "enhanced_blood", text(s.enhancedBlood)},
+        {"extras", "blood_splatter", text(s.bloodSplatter)},
+        {"extras", "bloody_footprints", text(s.bloodyFootprints)},
         {"extras", "play_as", s.playAs},
         {"input", "mouse_sensitivity", std::to_string(s.mouseSensitivity)},
         {"input", "invert_mouse_y", text(s.invertMouseY)},
         {"input", "rumble", std::to_string(s.rumble)},
         {"input", "button_prompts", kButtonPrompts[std::clamp(s.buttonPrompts, 0, 4)]},
+        {"input", "left_stick_deadzone", std::to_string(s.leftStickDeadzone)},
+        {"input", "left_stick_sensitivity", std::to_string(s.leftStickSensitivity)},
+        {"input", "right_stick_deadzone", std::to_string(s.rightStickDeadzone)},
+        {"input", "right_stick_sensitivity", std::to_string(s.rightStickSensitivity)},
         {"input", "touch_controls", s.touchControls == 1 ? "on" : s.touchControls == 2 ? "off" : "auto"},
         {"input", "touch_opacity", std::to_string(s.touchOpacity)},
     };
+    for (const auto& [key, value] : s.cheats) values.emplace_back("cheats", key, text(value));
     for (const auto& [key, value] : s.keys) values.emplace_back("keyboard", key, value);
     for (const auto& [key, value] : s.pad) values.emplace_back("controller", key, value);
 

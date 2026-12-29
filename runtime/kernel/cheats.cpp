@@ -8,6 +8,8 @@
 
 #include "kernel/kernel.h"
 #include "kernel/memory.h"
+#include "kernel/network.h"
+#include "host/settings.h"
 #include "guest/host.h"
 
 #include <algorithm>
@@ -200,6 +202,22 @@ void set(int cheat, bool on) {
     if (g_enabled[cheat].exchange(on) != on) logf("[cheats] %s %s", kInfo[cheat].name, on ? "on" : "off");
 }
 
+void choose(int cheat, bool on) {
+    set(cheat, on);
+    if (cheat < 0 || cheat >= kCount || kInfo[cheat].action || net::enabled()) return;
+    host::editableSettings().cheats[kInfo[cheat].id] = on;
+    host::saveSettings();
+}
+
+void loadSaved() {
+    if (net::enabled()) {
+        logf("[cheats] multiplayer: the cheats kept in TenchuZ.ini stay off");
+        return;
+    }
+    for (const auto& [id, on] : host::settings().cheats)
+        if (const int cheat = find(id); on && cheat >= 0 && !kInfo[cheat].action) set(cheat, true);
+}
+
 std::string message() {
     std::lock_guard lock(g_messageMutex);
     return g_message;
@@ -222,6 +240,10 @@ void applyFrame() {
         if (life >= 1.0f && life < max) storeFloat(p + 0x118C, max);
     }
     if (enabled(kCurePoison) && load32(p + 0x11D8)) storeFloat(p + 0x11CC, 0.0f);  // duration: the game cures it
+    // Clinging to a ceiling (action 101): the game counts 1/30 s ticks here and lets go at the Ceiling
+    // skill's limit (0x82024210: 10, 30 or 90 s). Every player in a multiplayer game keeps the limit.
+    if (host::settings().ceilingNoTimeLimit && load32(p + 0x1220) == 101 && !net::enabled())
+        storeFloat(p + 0x150C, 0.0f);
     if (const bool run = enabled(kFastRun); run != g_runApplied) {
         const float speed = loadFloat(p + 0x14DC);
         storeFloat(p + 0x14DC, run ? speed * kRunScale : speed / kRunScale);
@@ -281,10 +303,40 @@ TZ_OVERRIDE(82309910) {
     __imp__sub_82309910(ctx, base);
 }
 
+namespace {
+
+// A character knocked out by a grab lies in action 122, step 51 (sub_823023F0), and gets up when
+// - +0x10D4, 178.2 s counted down there, runs out;
+// - +0x10E8, 2.97 s counted down while someone touches the body (id at +0x30C), runs out;
+// - a guard who found the body has shaken him awake (flag 0x2000 of +0x143A, set by that guard).
+// [extras] enemies_stay_knocked_out keeps the first two full, so only the guard's way is left; the
+// touch still counts when it is a conscious enemy's.
+constexpr uint32_t kActionGrabbed = 122, kStepUnconscious = 51;
+
+bool touchedByEnemy(uint32_t ai) {
+    const uint32_t id = load32(ai + 0x30C), count = (std::min)(load32(0x82B58E6C), 64u);
+    for (uint32_t i = 0; i < count; ++i) {
+        const uint32_t other = load32(0x82B57930 + i * 4);
+        if (other && other != ai && load32(other + 0x9C) == id)
+            return loadFloat(other + 0x118C) >= 1.0f && load32(other + 0x1220) != kActionGrabbed;
+    }
+    return false;
+}
+
+void keepKnockedOut(uint32_t ai) {
+    if (load32(ai + 0x1220) != kActionGrabbed || load32(ai + 0x1224) != kStepUnconscious) return;
+    storeFloat(ai + 0x10D4, 178200.0f);
+    if (!touchedByEnemy(ai)) storeFloat(ai + 0x10E8, 2970.0f);
+}
+
+}  // namespace
+
 // AI think (r3 AI): a large negative contact timer (+0x1458) keeps bumping into it from
 // alerting it; the game decays it back to 0 afterwards.
 TZ_OVERRIDE(822F2988) {
     if (enabled(kInvisible) && ctx.r3.u32 && !playerType(ctx.r3.u32)) store32(ctx.r3.u32 + 0x1458, 0xCE6E6B28);  // -1e9
+    if (host::settings().enemiesStayKnockedOut && ctx.r3.u32 && !playerType(ctx.r3.u32) && !net::enabled())
+        keepKnockedOut(ctx.r3.u32);
     __imp__sub_822F2988(ctx, base);
 }
 

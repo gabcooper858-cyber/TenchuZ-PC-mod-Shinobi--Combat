@@ -1,0 +1,980 @@
+# Recomp Hub manifest for Tenchu Z Recomp (https://github.com/8bitninja64/TenchuZ-PC).
+#
+# tools/package.ps1 puts this file next to TenchuZ.exe; the launcher (Recomp Hub, launcher.exe) reads it there.
+# It uses only what the game already offers, so the game still starts on its own:
+#   - TenchuZ --prepare --disc=<disc>   checks the disc and compiles the game code once
+#                                        (prints "progress <0-1> <text>"; app/boot.cpp)
+#   - <data>/game_code.ready             written when that build has finished
+#   - TenchuZ --launcher-art --disc=<disc>    makes <data>/launcher: the logo, picture and menu
+#                                        lettering of the player's own disc (host/launcher_art.cpp)
+#   - TenchuZ --compile-shaders --disc=<disc> fills <data>/cache/shaders before playing
+#   - TenchuZ <disc>                     starts the game
+#   - TenchuZ.ini next to the executable the settings the in-game Recomp Options menu also uses
+#                                        (in the data folder when it runs as an AppImage)
+#   - mods/ next to TenchuZ.ini          mods/files, mods/textures, mods/mods.ini (docs/MODDING.md)
+# RECOMPLAUNCHER_DATA is deliberately not set: the game keeps its normal data folder, so playing
+# through Recomp Hub and starting TenchuZ.exe directly share saves, settings and compiled code.
+# RECOMPLAUNCHER=1 is set: it only switches off the game's own updater for runs Recomp Hub
+# starts (runtime/host/update_check.cpp, launcherManaged: "never two updaters on one folder").
+
+schema = 1
+
+[game]
+id = "tenchu-z"
+name = "Tenchu Z"
+platform = "Xbox 360"
+developer = "Tenchu Z Recomp contributors"
+description = "Native PC port of Tenchu Z by static recompilation. Bring your own disc: no game data is included or downloaded."
+# The packages ship Recomp Hub as launcher(.exe), the game's own launcher: TenchuZ opens it first
+# (runtime/host/launcher_link.cpp). Recomp Hub 0.2.0+ calls itself "Tenchu Z Launcher" from the name
+# above (launcher_name would pick another name).
+
+[launch]
+args = ["{input:game}"]
+supports_direct_launch = true
+env = { RECOMPLAUNCHER = "1" }
+
+[launch.windows]
+program = ["TenchuZ.exe"]
+
+[launch.linux]
+program = ["TenchuZ-linux-x64.AppImage", "TenchuZ"]
+
+[paths]
+data.windows = "{appdata}/TenchuZRecomp"
+data.linux = "{xdg_data}/TenchuZRecomp"
+portable_marker = "portable.txt"
+portable_data = "{game_dir}/user"
+config = "{game_dir}/TenchuZ.ini"
+# A mounted AppImage is read-only: the game then keeps TenchuZ.ini and mods/ in its data folder
+# (runtime/host/settings.cpp settingsPath, APPIMAGE).
+config_appimage = "{data}/TenchuZ.ini"
+mods = "{game_dir}/mods"
+mods_appimage = "{data}/mods"
+saves = "{data}/content"
+logs = "{data}"
+cache = "{data}/cache"
+
+[[inputs]]
+id = "game"
+label = "Your copy of Tenchu Z for Xbox 360 (USA or Europe)"
+help = "Choose its disc image (.iso), or the folder that holds default.xex. The first setup turns the game's code into PC code once; nothing of the game is downloaded."
+kinds = ["file", "folder"]
+extensions = ["iso", "xex"]
+folder_requires = ["default.xex"]
+
+[[inputs.known]]
+name = "USA, Europe"
+size = 7835492352
+crc32 = "b26af6db"
+
+[prepare]
+label = "Getting the game ready from your disc (once, a few minutes)"
+progress = "lines"
+
+[[prepare.steps]]
+id = "code"
+label = "Compiling the game code"
+args = ["--prepare", "--disc={input:game}"]
+done = ["{data}/game_code.ready"]
+
+# Written also when the disc's pictures could not be read: the launcher then keeps its own look.
+[[prepare.steps]]
+id = "art"
+label = "Reading the title screen"
+args = ["--launcher-art", "--disc={input:game}"]
+done = ["{data}/launcher/ready"]
+
+# Made on the player's PC by the step above; no picture or letter of the game is in a release.
+[artwork.prepared]
+background = "{data}/launcher/background.png"
+logo = "{data}/launcher/logo.png"
+font = "{data}/launcher/menu.ttf"
+
+# As the game's own menus: square, with a stroke beside the chosen entry.
+[theme]
+primary = "#25394F"
+accent = "#D5B277"
+corners = "square"
+selection = "bar"
+
+[features]
+first_time_setup = true
+updates = true
+shader_preparation = true
+mods = true
+multiplayer = true
+graphics_presets = true
+diagnostics = true
+
+[updates]
+provider = "github"
+repository = "8bitninja64/TenchuZ-PC"
+# The Windows zip and Linux tar.xz hold the game folder; the AppImage replaces itself only.
+assets.windows = ["TenchuZ-windows-x64.zip"]
+assets.linux = ["TenchuZ-linux-x64.AppImage", "TenchuZ-linux-x64.tar.xz"]
+channels = ["stable", "experimental"]
+# Made by the game or the player, never part of a release.
+preserve = ["TenchuZ.ini", "mods", "user", "portable.txt", "build.log"]
+version_args = ["--version"]
+
+# Esc > Mods "Use mods" and texture packs off for one run ([mods] in TenchuZ.ini, docs/MODDING.md).
+[safe_mode]
+description = "Starts the game once with file mods and texture packs switched off. Your mod choices are restored afterwards."
+config = { "mods/file_mods" = "false", "mods/texture_packs" = "false" }
+
+# The game compiles a shader when it first draws with it and keeps it here. The step compiles those
+# of the disc's effect files ahead of play (gpu/d3d11/shader_cache.cpp): DirectX bytecode, the same
+# for every graphics card and driver.
+[shaders]
+cache = "{data}/cache/shaders"
+driver_sensitive = false
+
+[shaders.prepare]
+args = ["--compile-shaders", "--disc={input:game}"]
+label = "Compiling shaders"
+progress = "lines"
+
+[diagnostics]
+issues_url = "https://github.com/8bitninja64/TenchuZ-PC/issues"
+# No `redact` patterns: the game's log does not print the friend code (the only net log lines are
+# "[net] multiplayer ..., address A (adapter), name N" and "[net] multiplayer off: ..."; the
+# address, adapter and name are hidden by Recomp Hub itself). The friend code is shown only on
+# the game's Multiplayer page and derives from identity.key, which Recomp Hub never reads.
+
+[graphics]
+format = "ini"
+
+# The game turns depth of field off once in a TenchuZ.ini without "[game] settings_revision = 2"
+# (instance(): revision < 2), and the first setup (--prepare) does not write TenchuZ.ini. So
+# everything that writes depth of field (presets and the depth_of_field row) also writes the
+# revision of a new TenchuZ.ini; otherwise a file Recomp Hub creates before the first start
+# would lose "on" at that start. Update this together with the game if its revision changes.
+[[graphics.presets]]
+id = "original"
+label = "Original"
+description = "As on the Xbox 360: 720p, 30 frames per second, 2x anti-aliasing, depth of field."
+set = { "display/resolution_scale" = "1", "display/frame_rate_limit" = "30", "graphics/msaa" = "2", "graphics/depth_of_field" = "true", "game/settings_revision" = "2" }
+
+[[graphics.presets]]
+id = "performance"
+label = "Performance"
+description = "For integrated graphics and Steam Deck: 720p, 60 frames per second, no anti-aliasing."
+set = { "display/resolution_scale" = "1", "display/frame_rate_limit" = "60", "graphics/msaa" = "1", "graphics/depth_of_field" = "false", "game/settings_revision" = "2" }
+
+[[graphics.presets]]
+id = "balanced"
+label = "Balanced"
+description = "1080p, 60 frames per second, 2x anti-aliasing."
+set = { "display/resolution_scale" = "1.5", "display/frame_rate_limit" = "60", "graphics/msaa" = "2", "graphics/depth_of_field" = "false", "game/settings_revision" = "2" }
+
+[[graphics.presets]]
+id = "quality"
+label = "Quality"
+description = "1440p, 60 frames per second, 4x anti-aliasing. Needs a dedicated graphics card."
+set = { "display/resolution_scale" = "2", "display/frame_rate_limit" = "60", "graphics/msaa" = "4", "graphics/depth_of_field" = "false", "game/settings_revision" = "2" }
+
+# The game's own mod system (runtime/kernel/mod_manager.cpp, docs/MODDING.md), as data. Recomp Hub
+# writes only what the game's own Esc > Mods menu writes, in the same files.
+[mods]
+# "[mods] <name>: N files" and "[mods] <name>.zip: not installed: <reason>" in the game's log.
+log_prefix = "[mods] "
+
+# mods/files/<name>/ (laid out like the disc) or mods/files/<name>.zip (installed by the game into
+# mods/cache at its next start). Switched by "[<name>] enabled = true|false" in mods/mods.ini;
+# a mod without a section is on, and only "true" (any case) reads as on. Applied in order of
+# name, the later name winning a file both replace. "[mods] file_mods" in TenchuZ.ini switches
+# all of them.
+[[mods.kinds]]
+id = "files"
+label = "File mods"
+description = "Replace game files. Applied in alphabetical order: for a file two mods change, the later name wins. Changes apply at the next start."
+folder = "files"
+entries = ["folder", "zip"]
+order = "alphabetical"
+conflicts = true
+switch = "mods/file_mods"
+toggle = "ini"
+ini = { file = "mods.ini", key = "enabled", on = "true", off = "false" }
+
+# mods/textures: .dds replacements in any sub-folder. The game has no per-pack switch, only
+# "[mods] texture_packs" in TenchuZ.ini, so a pack is switched off by moving it out of the folder.
+[[mods.kinds]]
+id = "textures"
+label = "Texture packs"
+description = "Replacement textures (.dds), loaded from any sub-folder. Turning a pack off moves it out of the game's folder until you turn it on again."
+folder = "textures"
+entries = ["folder", "file"]
+extensions = [".dds"]
+order = "none"
+conflicts = false
+switch = "mods/texture_packs"
+toggle = "move"
+
+# Recomp Options: the same TenchuZ.ini keys the game's F1 menu and Options > Recomp Settings
+# change (runtime/host/settings.cpp apply() reads them, saveSettings() writes them). Choice values
+# are exactly what the game writes back (true/false, "%g" scales such as 1.5, 16:9), so a value
+# the game rewrote still shows as that choice. Every default is the value of a new TenchuZ.ini.
+# Wording of the first rows from the game's recomplauncher.json.
+[options]
+format = "ini"
+reset = true
+
+[[options.categories]]
+id = "display"
+label = "Display"
+help = "Window, resolution and frame rate. The game's F1 menu changes the same settings."
+
+[[options.categories.rows]]
+id = "window"
+label = "Window"
+help = "Fullscreen fills your screen (borderless). Alt+Enter or F11 switches while playing."
+default = "windowed"
+choices = [
+  { id = "windowed", label = "Windowed", set = { "display/fullscreen" = "false" } },
+  { id = "fullscreen", label = "Fullscreen", set = { "display/fullscreen" = "true" } },
+]
+
+[[options.categories.rows]]
+id = "resolution"
+label = "Resolution"
+help = "What the game draws at. 720p is the console's own; higher is sharper and needs a faster graphics card."
+default = "720p"
+choices = [
+  { id = "720p", label = "720p", set = { "display/resolution_scale" = "1" } },
+  { id = "1080p", label = "1080p", set = { "display/resolution_scale" = "1.5" } },
+  { id = "1440p", label = "1440p", set = { "display/resolution_scale" = "2" } },
+  { id = "4k", label = "4K", set = { "display/resolution_scale" = "3" } },
+]
+
+[[options.categories.rows]]
+id = "aspect_ratio"
+label = "Aspect ratio"
+help = "Wider shapes fill ultrawide monitors and show more of the world at the sides. The HUD, menus and movies stay 16:9 in the middle."
+restart = true
+default = "16_9"
+choices = [
+  { id = "16_9", label = "16:9 (original)", set = { "display/aspect_ratio" = "16:9" } },
+  { id = "21_9", label = "21:9", set = { "display/aspect_ratio" = "21:9" } },
+  { id = "32_9", label = "32:9", set = { "display/aspect_ratio" = "32:9" } },
+  { id = "auto", label = "Fit to screen", set = { "display/aspect_ratio" = "auto" } },
+]
+
+[[options.categories.rows]]
+id = "frame_rate"
+label = "Frame rate limit"
+help = "30 is the console's pacing. Game speed is the same at every rate. Multiplayer always runs at 30."
+default = "60"
+choices = [
+  { id = "30", label = "30 (original)", set = { "display/frame_rate_limit" = "30" } },
+  { id = "60", label = "60", set = { "display/frame_rate_limit" = "60" } },
+  { id = "120", label = "120", set = { "display/frame_rate_limit" = "120" } },
+  { id = "144", label = "144", set = { "display/frame_rate_limit" = "144" } },
+  { id = "240", label = "240", set = { "display/frame_rate_limit" = "240" } },
+  { id = "unlimited", label = "Unlimited", set = { "display/frame_rate_limit" = "0" } },
+]
+
+[[options.categories.rows]]
+id = "vsync"
+label = "VSync"
+help = "Waits for the screen's refresh: no tearing."
+default = "on"
+choices = [
+  { id = "on", label = "On", set = { "display/vsync" = "true" } },
+  { id = "off", label = "Off", set = { "display/vsync" = "false" } },
+]
+
+[[options.categories.rows]]
+id = "show_fps"
+label = "Show FPS"
+help = "The frame rate in the top left corner."
+default = "off"
+choices = [
+  { id = "off", label = "Off", set = { "display/show_fps" = "false" } },
+  { id = "on", label = "On", set = { "display/show_fps" = "true" } },
+]
+
+[[options.categories.rows]]
+id = "hdr"
+label = "HDR"
+help = "HDR10 output on monitors with Windows HDR turned on: brighter highlights. Without Windows HDR the picture stays as it is."
+default = "off"
+choices = [
+  { id = "off", label = "Off", set = { "display/hdr" = "false" } },
+  { id = "on", label = "On", set = { "display/hdr" = "true" } },
+]
+
+[[options.categories.rows]]
+id = "upscale_filter"
+label = "Upscaling filter"
+help = "How the picture is enlarged to a larger window: bicubic is sharper, bilinear softer. A resolution above the window size is always averaged down."
+default = "bicubic"
+choices = [
+  { id = "bicubic", label = "Bicubic (sharper)", set = { "display/upscale_filter" = "bicubic" } },
+  { id = "bilinear", label = "Bilinear", set = { "display/upscale_filter" = "bilinear" } },
+]
+
+# The game turns console gamma off once in a TenchuZ.ini without console_gamma_revision = 1 (v0.6.0
+# had it on by default), so both choices write the marker too.
+[[options.categories.rows]]
+id = "console_gamma"
+label = "Console gamma"
+help = "The brightness curve the game sets for the console's video output: brighter dark areas, as on a TV, but black turns grey."
+default = "off"
+choices = [
+  { id = "off", label = "Off", set = { "display/console_gamma" = "false", "display/console_gamma_revision" = "1" } },
+  { id = "on", label = "On", set = { "display/console_gamma" = "true", "display/console_gamma_revision" = "1" } },
+]
+
+[[options.categories]]
+id = "graphics"
+label = "Graphics"
+help = "Effects of the 3D scene. The HUD and menus are not affected."
+
+[[options.categories.rows]]
+id = "msaa"
+label = "Anti-aliasing"
+help = "Smooths edges. 2x is the original; Off is fastest on integrated graphics. Applies at the next start."
+restart = true
+default = "2x"
+choices = [
+  { id = "off", label = "Off", set = { "graphics/msaa" = "1" } },
+  { id = "2x", label = "2x", set = { "graphics/msaa" = "2" } },
+  { id = "4x", label = "4x", set = { "graphics/msaa" = "4" } },
+  { id = "8x", label = "8x", set = { "graphics/msaa" = "8" } },
+]
+
+# Also writes "[game] settings_revision = 2": see the comment above the graphics presets. A file
+# from before game v0.4.3 (revision < 2) shows as Custom here, because the game turns depth of
+# field off in it once at its next start.
+[[options.categories.rows]]
+id = "depth_of_field"
+label = "Depth of field"
+help = "Distant scenery slightly blurred, as on the Xbox 360. Off keeps the whole scene sharp."
+default = "off"
+choices = [
+  { id = "off", label = "Off", set = { "graphics/depth_of_field" = "false", "game/settings_revision" = "2" } },
+  { id = "on", label = "On", set = { "graphics/depth_of_field" = "true", "game/settings_revision" = "2" } },
+]
+
+[[options.categories.rows]]
+id = "texture_filtering"
+label = "Texture filtering"
+help = "Anisotropic filtering keeps textures sharp at steep angles, such as floors in the distance."
+default = "16x"
+choices = [
+  { id = "off", label = "Off", set = { "display/anisotropic_filtering" = "1" } },
+  { id = "2x", label = "2x", set = { "display/anisotropic_filtering" = "2" } },
+  { id = "4x", label = "4x", set = { "display/anisotropic_filtering" = "4" } },
+  { id = "8x", label = "8x", set = { "display/anisotropic_filtering" = "8" } },
+  { id = "16x", label = "16x", set = { "display/anisotropic_filtering" = "16" } },
+]
+
+[[options.categories.rows]]
+id = "ambient_occlusion"
+label = "Ambient occlusion"
+help = "Soft shadows in corners, under eaves and around objects standing on the ground. Costs some performance."
+default = "off"
+choices = [
+  { id = "off", label = "Off", set = { "graphics/ambient_occlusion" = "false" } },
+  { id = "on", label = "On", set = { "graphics/ambient_occlusion" = "true" } },
+]
+
+[[options.categories.rows]]
+id = "character_shadows"
+label = "Character shadows"
+help = "Shadows that characters and objects cast on the ground. Off is faster on integrated graphics (about 15-25%)."
+default = "on"
+choices = [
+  { id = "on", label = "On", set = { "graphics/character_shadows" = "true" } },
+  { id = "off", label = "Off", set = { "graphics/character_shadows" = "false" } },
+]
+
+[[options.categories.rows]]
+id = "sharpening"
+label = "Sharpening"
+help = "Contrast-adaptive sharpening of the 3D scene."
+default = "off"
+choices = [
+  { id = "off", label = "Off", set = { "graphics/sharpening" = "0" } },
+  { id = "25", label = "25%", set = { "graphics/sharpening" = "25" } },
+  { id = "50", label = "50%", set = { "graphics/sharpening" = "50" } },
+  { id = "75", label = "75%", set = { "graphics/sharpening" = "75" } },
+  { id = "100", label = "100%", set = { "graphics/sharpening" = "100" } },
+]
+
+[[options.categories.rows]]
+id = "stable_bloom"
+label = "Stable bloom"
+help = "From 1440p up, bloom is sampled like the original 720p picture instead of sparkling on small highlights."
+default = "on"
+choices = [
+  { id = "on", label = "On", set = { "graphics/stable_bloom" = "true" } },
+  { id = "off", label = "Off", set = { "graphics/stable_bloom" = "false" } },
+]
+
+[[options.categories.rows]]
+id = "light_sources"
+label = "Light sources"
+help = "Brightness in percent of the light that lanterns, candles and lamps cast. 100 is the original, 0 turns it off."
+kind = "slider"
+key = "color/light_sources"
+min = 0
+max = 300
+step = 10
+default = "100"
+
+[[options.categories]]
+id = "audio"
+label = "Audio"
+
+[[options.categories.rows]]
+id = "volume"
+label = "Volume"
+help = "Master volume."
+default = "100"
+choices = [
+  { id = "0", label = "0%", set = { "audio/volume" = "0" } },
+  { id = "10", label = "10%", set = { "audio/volume" = "10" } },
+  { id = "20", label = "20%", set = { "audio/volume" = "20" } },
+  { id = "30", label = "30%", set = { "audio/volume" = "30" } },
+  { id = "40", label = "40%", set = { "audio/volume" = "40" } },
+  { id = "50", label = "50%", set = { "audio/volume" = "50" } },
+  { id = "60", label = "60%", set = { "audio/volume" = "60" } },
+  { id = "70", label = "70%", set = { "audio/volume" = "70" } },
+  { id = "80", label = "80%", set = { "audio/volume" = "80" } },
+  { id = "90", label = "90%", set = { "audio/volume" = "90" } },
+  { id = "100", label = "100%", set = { "audio/volume" = "100" } },
+]
+
+[[options.categories.rows]]
+id = "mute"
+label = "Mute"
+default = "off"
+choices = [
+  { id = "off", label = "Off", set = { "audio/mute" = "false" } },
+  { id = "on", label = "On", set = { "audio/mute" = "true" } },
+]
+
+[[options.categories.rows]]
+id = "speakers"
+label = "Speakers"
+help = "The game mixes its sound in 5.1. Automatic follows your sound device; 5.1 always sends six channels (for virtual surround on headphones)."
+default = "auto"
+choices = [
+  { id = "auto", label = "Automatic", set = { "audio/speakers" = "auto" } },
+  { id = "stereo", label = "Stereo", set = { "audio/speakers" = "stereo" } },
+  { id = "5_1", label = "5.1", set = { "audio/speakers" = "5.1" } },
+]
+
+[[options.categories]]
+id = "controls"
+label = "Controls"
+
+[[options.categories.rows]]
+id = "rumble"
+label = "Vibration"
+help = "Controller vibration strength."
+default = "100"
+choices = [
+  { id = "off", label = "Off", set = { "input/rumble" = "0" } },
+  { id = "25", label = "25%", set = { "input/rumble" = "25" } },
+  { id = "50", label = "50%", set = { "input/rumble" = "50" } },
+  { id = "75", label = "75%", set = { "input/rumble" = "75" } },
+  { id = "100", label = "100%", set = { "input/rumble" = "100" } },
+]
+
+[[options.categories.rows]]
+id = "button_prompts"
+label = "Button prompts"
+help = "Buttons shown in the game's hints and tutorials. Automatic shows the controller in use."
+default = "auto"
+choices = [
+  { id = "auto", label = "Automatic", set = { "input/button_prompts" = "auto" } },
+  { id = "xbox", label = "Xbox", set = { "input/button_prompts" = "xbox" } },
+  { id = "playstation", label = "PlayStation", set = { "input/button_prompts" = "playstation" } },
+  { id = "nintendo", label = "Nintendo", set = { "input/button_prompts" = "nintendo" } },
+]
+
+[[options.categories.rows]]
+id = "left_stick_deadzone"
+label = "Left stick dead zone"
+help = "How far the left stick must move before the game sees it, in percent. 0 keeps the game's own."
+kind = "slider"
+key = "input/left_stick_deadzone"
+min = 0
+max = 50
+step = 1
+default = "0"
+
+[[options.categories.rows]]
+id = "left_stick_sensitivity"
+label = "Left stick sensitivity"
+help = "How strongly the left stick acts, in percent. 100 is the original."
+kind = "slider"
+key = "input/left_stick_sensitivity"
+min = 50
+max = 200
+step = 5
+default = "100"
+
+[[options.categories.rows]]
+id = "right_stick_deadzone"
+label = "Right stick dead zone"
+help = "How far the right stick must move before the game sees it, in percent. 0 keeps the game's own."
+kind = "slider"
+key = "input/right_stick_deadzone"
+min = 0
+max = 50
+step = 1
+default = "0"
+
+[[options.categories.rows]]
+id = "right_stick_sensitivity"
+label = "Right stick sensitivity"
+help = "How strongly the right stick acts, in percent. 100 is the original."
+kind = "slider"
+key = "input/right_stick_sensitivity"
+min = 50
+max = 200
+step = 5
+default = "100"
+
+[[options.categories.rows]]
+id = "invert_mouse_y"
+label = "Invert mouse Y"
+help = "Moving the mouse forward looks down."
+default = "off"
+choices = [
+  { id = "off", label = "Off", set = { "input/invert_mouse_y" = "false" } },
+  { id = "on", label = "On", set = { "input/invert_mouse_y" = "true" } },
+]
+
+# Controller buttons ([controller] in TenchuZ.ini, the same as F1 > Controls). The launcher shows
+# them on a page of their own. Needs Recomp Hub 0.3.0 or newer: 0.2.0 refuses kind = "button".
+[[options.categories.rows]]
+id = "button_lt"
+label = "Aid"
+kind = "button"
+key = "controller/lt"
+default = "lt"
+
+[[options.categories.rows]]
+id = "button_lb"
+label = "Use item"
+kind = "button"
+key = "controller/lb"
+default = "lb"
+
+[[options.categories.rows]]
+id = "button_back"
+label = "Back"
+kind = "button"
+key = "controller/back"
+default = "back"
+
+[[options.categories.rows]]
+id = "button_ls"
+label = "Left stick click"
+kind = "button"
+key = "controller/ls"
+default = "ls"
+
+[[options.categories.rows]]
+id = "button_dpad_up"
+label = "D-pad up"
+kind = "button"
+key = "controller/dpad_up"
+default = "dpad_up"
+
+[[options.categories.rows]]
+id = "button_dpad_down"
+label = "D-pad down"
+kind = "button"
+key = "controller/dpad_down"
+default = "dpad_down"
+
+[[options.categories.rows]]
+id = "button_dpad_left"
+label = "D-pad left"
+kind = "button"
+key = "controller/dpad_left"
+default = "dpad_left"
+
+[[options.categories.rows]]
+id = "button_dpad_right"
+label = "D-pad right"
+kind = "button"
+key = "controller/dpad_right"
+default = "dpad_right"
+
+[[options.categories.rows]]
+id = "button_rt"
+label = "Strafe"
+kind = "button"
+key = "controller/rt"
+default = "rt"
+
+[[options.categories.rows]]
+id = "button_rb"
+label = "Crouch"
+kind = "button"
+key = "controller/rb"
+default = "rb"
+
+[[options.categories.rows]]
+id = "button_start"
+label = "Start"
+kind = "button"
+key = "controller/start"
+default = "start"
+
+[[options.categories.rows]]
+id = "button_rs"
+label = "Right stick click"
+kind = "button"
+key = "controller/rs"
+default = "rs"
+
+[[options.categories.rows]]
+id = "button_a"
+label = "Jump"
+kind = "button"
+key = "controller/a"
+default = "a"
+
+[[options.categories.rows]]
+id = "button_b"
+label = "Draw sword"
+kind = "button"
+key = "controller/b"
+default = "b"
+
+[[options.categories.rows]]
+id = "button_x"
+label = "Attack"
+kind = "button"
+key = "controller/x"
+default = "x"
+
+[[options.categories.rows]]
+id = "button_y"
+label = "Reset view"
+kind = "button"
+key = "controller/y"
+default = "y"
+
+# The switches of the game's Esc > Cheats ([cheats] in TenchuZ.ini; runtime/kernel/cheats.cpp). Its
+# one-time actions (money, skills, items, costumes) change the running game and stay in that menu.
+[[options.categories]]
+id = "cheats"
+label = "Cheats"
+help = "The game's trainer cheats. They stay on until you turn them off, here or in the game, and are always off in multiplayer at the start."
+
+[[options.categories.rows]]
+id = "cheat_health"
+label = "Infinite health"
+help = "You take no damage from attacks or poison (falling into a death zone still kills)."
+default = "off"
+choices = [
+  { id = "off", label = "Off", set = { "cheats/health" = "false" } },
+  { id = "on", label = "On", set = { "cheats/health" = "true" } },
+]
+
+[[options.categories.rows]]
+id = "cheat_onehit"
+label = "One-hit kills"
+help = "Any hit by you, your weapons or your items kills an enemy (scripted boss phases may differ)."
+default = "off"
+choices = [
+  { id = "off", label = "Off", set = { "cheats/onehit" = "false" } },
+  { id = "on", label = "On", set = { "cheats/onehit" = "true" } },
+]
+
+[[options.categories.rows]]
+id = "cheat_invisible"
+label = "Invisible to enemies"
+help = "Guards never see you or notice you bumping into them. They still react to noise, bodies and alarms."
+default = "off"
+choices = [
+  { id = "off", label = "Off", set = { "cheats/invisible" = "false" } },
+  { id = "on", label = "On", set = { "cheats/invisible" = "true" } },
+]
+
+[[options.categories.rows]]
+id = "cheat_silent"
+label = "Silent ninja"
+help = "Enemies hear no noise at all (yours, items, and their own calls for help)."
+default = "off"
+choices = [
+  { id = "off", label = "Off", set = { "cheats/silent" = "false" } },
+  { id = "on", label = "On", set = { "cheats/silent" = "true" } },
+]
+
+[[options.categories.rows]]
+id = "cheat_items"
+label = "Infinite items"
+help = "Using an item does not use it up."
+default = "off"
+choices = [
+  { id = "off", label = "Off", set = { "cheats/items" = "false" } },
+  { id = "on", label = "On", set = { "cheats/items" = "true" } },
+]
+
+[[options.categories.rows]]
+id = "cheat_poison"
+label = "Cure poison"
+help = "Poison wears off at once."
+default = "off"
+choices = [
+  { id = "off", label = "Off", set = { "cheats/poison" = "false" } },
+  { id = "on", label = "On", set = { "cheats/poison" = "true" } },
+]
+
+[[options.categories.rows]]
+id = "cheat_guard"
+label = "Unbreakable guard"
+help = "Blocking never breaks your guard (the gauge stays full)."
+default = "off"
+choices = [
+  { id = "off", label = "Off", set = { "cheats/guard" = "false" } },
+  { id = "on", label = "On", set = { "cheats/guard" = "true" } },
+]
+
+[[options.categories.rows]]
+id = "cheat_jump"
+label = "Super jump"
+help = "Jumps go twice as high (combine with Soft landing)."
+default = "off"
+choices = [
+  { id = "off", label = "Off", set = { "cheats/jump" = "false" } },
+  { id = "on", label = "On", set = { "cheats/jump" = "true" } },
+]
+
+[[options.categories.rows]]
+id = "cheat_run"
+label = "Fast run"
+help = "You run 75% faster."
+default = "off"
+choices = [
+  { id = "off", label = "Off", set = { "cheats/run" = "false" } },
+  { id = "on", label = "On", set = { "cheats/run" = "true" } },
+]
+
+[[options.categories.rows]]
+id = "cheat_gravity"
+label = "Low gravity"
+help = "Falls are half as fast, for everyone."
+default = "off"
+choices = [
+  { id = "off", label = "Off", set = { "cheats/gravity" = "false" } },
+  { id = "on", label = "On", set = { "cheats/gravity" = "true" } },
+]
+
+[[options.categories.rows]]
+id = "cheat_zip"
+label = "Fast grapple"
+help = "The grappling hook pulls you twice as fast."
+default = "off"
+choices = [
+  { id = "off", label = "Off", set = { "cheats/zip" = "false" } },
+  { id = "on", label = "On", set = { "cheats/zip" = "true" } },
+]
+
+[[options.categories.rows]]
+id = "cheat_grapple"
+label = "Long grapple"
+help = "The grappling hook reaches twice as far (2200 instead of 1100)."
+default = "off"
+choices = [
+  { id = "off", label = "Off", set = { "cheats/grapple" = "false" } },
+  { id = "on", label = "On", set = { "cheats/grapple" = "true" } },
+]
+
+[[options.categories.rows]]
+id = "cheat_landing"
+label = "Soft landing"
+help = "No stagger after landing from a great height."
+default = "off"
+choices = [
+  { id = "off", label = "Off", set = { "cheats/landing" = "false" } },
+  { id = "on", label = "On", set = { "cheats/landing" = "true" } },
+]
+
+[[options.categories.rows]]
+id = "cheat_shopping"
+label = "Free shopping"
+help = "Buying items, skills and costumes costs nothing (you still need the money to afford them)."
+default = "off"
+choices = [
+  { id = "off", label = "Off", set = { "cheats/shopping" = "false" } },
+  { id = "on", label = "On", set = { "cheats/shopping" = "true" } },
+]
+
+[[options.categories.rows]]
+id = "cheat_rank"
+label = "Grand Master rank"
+help = "Every mission ends with at least the top score (900). It is saved as the mission's best."
+default = "off"
+choices = [
+  { id = "off", label = "Off", set = { "cheats/rank" = "false" } },
+  { id = "on", label = "On", set = { "cheats/rank" = "true" } },
+]
+
+[[options.categories.rows]]
+id = "cheat_stealth"
+label = "Perfect stealth record"
+help = "Detections and combat time do not count against your mission score."
+default = "off"
+choices = [
+  { id = "off", label = "Off", set = { "cheats/stealth" = "false" } },
+  { id = "on", label = "On", set = { "cheats/stealth" = "true" } },
+]
+
+[[options.categories.rows]]
+id = "cheat_nude"
+label = "Nude Ninja"
+help = "Your ninja wears nothing but skin (no hood, bare arms, torso and legs). Takes effect the next time the character appears: start or restart a mission, or go back to the hideout. Your saved costume is not changed."
+default = "off"
+choices = [
+  { id = "off", label = "Off", set = { "cheats/nude" = "false" } },
+  { id = "on", label = "On", set = { "cheats/nude" = "true" } },
+]
+
+[[options.categories]]
+id = "game"
+label = "Game"
+
+[[options.categories.rows]]
+id = "enemies_stay_knocked_out"
+label = "Knocked-out enemies stay down"
+help = "Only another enemy wakes them. Off: as in the original, they also wake on their own after about three minutes, or when you stand on them. Multiplayer always plays as the original."
+default = "on"
+choices = [
+  { id = "on", label = "On", set = { "extras/enemies_stay_knocked_out" = "true" } },
+  { id = "off", label = "Off", set = { "extras/enemies_stay_knocked_out" = "false" } },
+]
+
+[[options.categories.rows]]
+id = "ceiling_no_time_limit"
+label = "Hang from ceilings with no time limit"
+help = "Needs the Ceiling skill. Off: as in the original, your ninja lets go after 10, 30 or 90 seconds (Ceiling 1, 2, 3). Multiplayer always plays as the original."
+default = "on"
+choices = [
+  { id = "on", label = "On", set = { "extras/ceiling_no_time_limit" = "true" } },
+  { id = "off", label = "Off", set = { "extras/ceiling_no_time_limit" = "false" } },
+]
+
+[[options.categories.rows]]
+id = "enhanced_blood"
+label = "Enhanced blood"
+help = "More and redder blood, longer sprays, and pools of blood that stay as long as the bodies. Off is the original."
+default = "on"
+choices = [
+  { id = "on", label = "On", set = { "extras/enhanced_blood" = "true" } },
+  { id = "off", label = "Off", set = { "extras/enhanced_blood" = "false" } },
+]
+
+[[options.categories.rows]]
+id = "blood_splatter"
+label = "Blood splatter"
+help = "Hits and kills leave splatters of blood on walls and on the ground. Off is the original, which has none."
+default = "on"
+choices = [
+  { id = "on", label = "On", set = { "extras/blood_splatter" = "true" } },
+  { id = "off", label = "Off", set = { "extras/blood_splatter" = "false" } },
+]
+
+[[options.categories.rows]]
+id = "bloody_footprints"
+label = "Bloody footprints"
+help = "Your ninja leaves footprints for some steps after walking through blood. They fade within 20 seconds. Off is the original, which has none."
+default = "on"
+choices = [
+  { id = "on", label = "On", set = { "extras/bloody_footprints" = "true" } },
+  { id = "off", label = "Off", set = { "extras/bloody_footprints" = "false" } },
+]
+
+[[options.categories.rows]]
+id = "language"
+label = "Language"
+help = "The game's text."
+restart = true
+default = "en"
+choices = [
+  { id = "en", label = "English", set = { "game/language" = "en" } },
+  { id = "fr", label = "Français", set = { "game/language" = "fr" } },
+  { id = "de", label = "Deutsch", set = { "game/language" = "de" } },
+  { id = "es", label = "Español", set = { "game/language" = "es" } },
+  { id = "it", label = "Italiano", set = { "game/language" = "it" } },
+]
+
+# Esc > Multiplayer, as data ([multiplayer] in TenchuZ.ini; runtime/net/config.cpp,
+# docs/multiplayer-guide.md). Recomp Hub only edits these keys: it opens no ports, changes no
+# firewall rule and sends nothing. The friend code (identity.key) is never read.
+[online]
+label = "Multiplayer"
+description = "System Link over your LAN, a private VPN, or Steam. Experimental."
+enabled_key = "multiplayer/enabled"
+on = "true"
+off = "false"
+restart = true
+note = "While multiplayer is on, the game runs at 30 FPS for everyone. Your own frame rate limit returns when you turn it off."
+guide_url = "https://github.com/8bitninja64/TenchuZ-PC/blob/main/docs/multiplayer-guide.md"
+report_url = "https://github.com/8bitninja64/TenchuZ-PC/issues/new?template=multiplayer.yml"
+
+[online.network]
+key = "multiplayer/network"
+
+[[online.network.choices]]
+id = "lan"
+value = "lan"
+label = "LAN or VPN"
+help = "Players in the same house, or connected through a private VPN such as Tailscale, ZeroTier or Radmin VPN."
+needs = ["firewall"]
+
+[[online.network.choices]]
+id = "steam"
+value = "steam"
+label = "Steam"
+help = "Steam must be running and signed in. Steam friends who run the game appear by themselves. No VPN and no open ports are needed."
+needs = ["steam"]
+
+# "auto": a VPN adapter if there is one, else the first LAN adapter (pickAutomatic, vpnName,
+# vpnAddress); 169.254.x.x is skipped.
+[online.address]
+key = "multiplayer/address"
+automatic = "auto"
+vpn_names = ["tailscale", "zerotier", "radmin", "hamachi", "wireguard", "wg0", "ztn", "zt"]
+vpn_ranges = ["100.64.0.0/10", "26.0.0.0/8", "25.0.0.0/8"]
+
+# cleanName: ASCII letters and digits, space, _ - ., at most 15, trimmed. Empty = the user name.
+[online.name]
+key = "multiplayer/name"
+max_length = 15
+allowed = "letters digits space _ - ."
+
+# For LAN/VPN play the guide asks to allow the game on the trusted network only, never to
+# disable the firewall or forward these ports to the internet.
+[[online.ports]]
+protocol = "udp"
+ports = [11000, 11001, 11004, 11010]
+
+[[online.ports]]
+protocol = "tcp"
+ports = [11003]
+
+[[online.extra]]
+key = "multiplayer/steam_findable"
+label = "Players who know my friend code can find me"
+on = "true"
+off = "false"
+only_for = "steam"
+
+[[links]]
+label = "Project page"
+url = "https://github.com/8bitninja64/TenchuZ-PC"
+
+[[links]]
+label = "Mods guide"
+url = "https://github.com/8bitninja64/TenchuZ-PC/blob/main/docs/MODDING.md"

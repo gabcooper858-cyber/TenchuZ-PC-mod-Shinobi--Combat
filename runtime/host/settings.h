@@ -32,7 +32,8 @@ struct Settings {
     int hdrPaperWhiteNits = 0;    // mid tones and the menu (0 = Windows' SDR content brightness)
     int hdrHighlights = 100;      // highlight expansion of the 3D scene, percent (0 = none)
     bool upscaleBicubic = true;   // upscale_filter: bicubic (Catmull-Rom) or bilinear
-    bool consoleGamma = true;     // apply the display ramp the game gives the video output (gpu::displayRamp)
+    int consoleGammaRevision = 0; // [display] console_gamma_revision: turned off once after v0.6.0 (instance())
+    bool consoleGamma = false;    // apply the display ramp the game gives the video output (gpu::displayRamp)
     // Graphics: effects the original does not have, on the 3D scene only (post_effects.h)
     bool ambientOcclusion = false;  // screen-space ambient occlusion
     int aoStrength = 100;         // percent
@@ -41,6 +42,9 @@ struct Settings {
     int sharpening = 0;           // contrast-adaptive sharpening, percent (0 = off)
     int msaa = 2;                 // samples of the title's 2x MSAA targets: 1 (off), 2, 4 or 8 (next start)
     bool stableBloom = true;      // bloom from the 720p footprint at resolution scales above 1
+    bool enhancedBlood = true;    // [extras] enhanced_blood (kernel/blood.cpp)
+    bool bloodSplatter = true;    // [extras] blood_splatter (kernel/blood_splatter.cpp)
+    bool bloodyFootprints = true;  // [extras] bloody_footprints (kernel/blood_splatter.cpp)
     bool characterShadows = true; // the game's shadow maps (characters and objects on the ground)
     bool depthOfField = false;    // the game's depth of field (distant scenery slightly blurred); off: sharpest
     // Color & lighting ([color]): graded at presentation, on the 3D scene only (not the HUD)
@@ -68,6 +72,12 @@ struct Settings {
     bool invertMouseY = false;
     int rumble = 100;             // controller vibration strength, percent (0 = off)
     int buttonPrompts = 0;        // 0 auto (the device in use: keyboard or pad), 1 Xbox, 2 PlayStation, 3 Nintendo, 4 keyboard
+    // Each stick's dead zone (percent, 0-50, 0 = the game's own only) and sensitivity (percent,
+    // 50-200, 100 = the original), host/stick_shape.h (issue #30).
+    int leftStickDeadzone = 0;
+    int rightStickDeadzone = 0;
+    int leftStickSensitivity = 100;
+    int rightStickSensitivity = 100;
     // Android's on-screen touch controls (android/.../TouchControls.java, host/touch_pad.h).
     int touchControls = 0;        // 0 auto (hidden once a controller is used), 1 on, 2 off
     int touchOpacity = 55;        // percent, 20-100
@@ -81,7 +91,11 @@ struct Settings {
     bool texturePacks = true;     // [mods] replacement textures from mods/textures
     bool dumpTextures = false;    // [mods] write every new game texture to mods/dump/textures
     bool fileMods = true;         // [mods] game files replaced from mods/files/<mod>/ (next start)
+    bool enemiesStayKnockedOut = true;  // [extras] enemies_stay_knocked_out (kernel/cheats.cpp)
+    bool ceilingNoTimeLimit = true;     // [extras] ceiling_no_time_limit (kernel/cheats.cpp)
     std::string playAs;           // [extras] play_as: a CHAR.bin character for the player model (kernel/play_as.h)
+    // Trainer cheats to start with ([cheats]): the id of kernel/cheats.h -> on.
+    std::map<std::string, bool> cheats;
     // Keyboard bindings: controller control -> key names ("w", "space", "mouse1", ...).
     std::map<std::string, std::string> keys;
     // Controller remapping: game control -> the physical button driving it (Xbox names).

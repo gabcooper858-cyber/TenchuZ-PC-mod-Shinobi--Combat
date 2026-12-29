@@ -1,32 +1,29 @@
 #pragma once
-// The F1 menu's look: its palette (the colors this fork's menu has always had) and, in the upstream project, the disc's menu lettering and logo
-// read once at startup. This copy is header-only (no CMake change) and has no disc art: art() is null, so the menu keeps the system font and no
-// logo. If a real host/menu_look.h/.cpp comes with a merge of the upstream project, delete this file and use that one.
+// The Esc menu's look, the same as Recomp Hub's for this game (recomp-hub.toml [theme] and
+// [artwork.prepared]): its palette, and the logo and menu lettering of the player's own disc.
+// The pictures are the ones "TenchuZ --launcher-art" makes in <user dir>/launcher; when they are
+// missing the game makes them there itself, on a worker thread. Without them the menu keeps the
+// system font and shows its name in letters.
 #include <cstdint>
 #include <vector>
 
-namespace menu_look {
+namespace tz::host::menu_look {
 
-// 0xRRGGBB
-constexpr uint32_t kBg = 0x0F0F12;            // window
-constexpr uint32_t kSurface = 0x1A1A1F;       // panels
-constexpr uint32_t kSurface2 = 0x2B2B33;      // fields, buttons, headers
-constexpr uint32_t kFocusSurface = 0x546685;  // hovered / focused / pressed
-constexpr uint32_t kBorder = 0x4D4D5C;
-constexpr uint32_t kText = 0xF2F0EB;
-constexpr uint32_t kMuted = 0x94949E;
-constexpr uint32_t kAccent = 0xF2C24D;        // gold: values, highlights
-constexpr uint32_t kAccentFocus = 0xFFD76A;
-constexpr uint32_t kOnAccent = 0x14110A;
-constexpr uint32_t kDanger = 0xB8171F;        // problems
+// The palette Recomp Hub builds from primary #25394F and accent #D5B277 (square corners, a bar
+// beside the chosen entry), as 0xRRGGBB.
+constexpr uint32_t kBg = 0x0C1219, kSurface = 0x1A2026, kSurface2 = 0x282D34, kFocusSurface = 0x363D46;
+constexpr uint32_t kText = 0xF3F5F8, kMuted = 0xAEB1B5, kAccent = 0xD5B277, kAccentFocus = 0xEFC785;
+constexpr uint32_t kOnAccent = 0x10141C, kBorder = 0x3A4047, kOk = 0x5BD49A, kWarn = 0xF2C14E, kDanger = 0xFF8A80;
 
 struct Art {
-    std::vector<uint8_t> font;  // the game's menu lettering (a TTF), empty = keep the system font
-    std::vector<uint8_t> logo;  // RGBA8, logoWidth x logoHeight, empty = no logo
+    std::vector<uint8_t> font;  // menu.ttf
     int logoWidth = 0, logoHeight = 0;
+    std::vector<uint8_t> logo;  // RGBA
 };
 
-inline const Art* art() { return nullptr; }  // the disc's art, once read
-inline void start() {}                        // starts reading it (nothing to read here)
+// Starts reading (or making) the pictures; safe to call again (it runs once).
+void start();
+// The pictures once they are read; null before that and when there are none.
+const Art* art();
 
-}  // namespace menu_look
+}  // namespace tz::host::menu_look
